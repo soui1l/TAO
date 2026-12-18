@@ -1,4 +1,4 @@
-﻿// TAO-Setup.exe: per-user installer (no admin) with TAO.exe embedded as RCDATA 1.
+// TAO-Setup.exe: per-user installer (no admin) with TAO.exe embedded as RCDATA 1.
 //   TAO-Setup.exe               no questions: install/upgrade to %LOCALAPPDATA%\Programs\TAO, Start menu + desktop shortcuts,
 //                               Apps & features entry, then start TAO
 //   uninstall.exe /uninstall    (this same exe, copied into the install folder) removes TAO; clips are kept
@@ -79,7 +79,7 @@ static int Install() {
     HKEY k;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, kUninstKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
         SetStr(k, L"DisplayName", L"TAO");
-        SetStr(k, L"DisplayVersion", L"0.1.8");
+        SetStr(k, L"DisplayVersion", L"0.1.9");
         SetStr(k, L"Publisher", L"TAO");
         SetStr(k, L"DisplayIcon", exe);
         SetStr(k, L"InstallLocation", g_dir);

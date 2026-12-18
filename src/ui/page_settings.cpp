@@ -601,7 +601,7 @@ void SettingsPage(Ctx& pc) {
             if (!dry && u.Segmented(Ui::Id(L"s-top"), r, {L"Pill", L"Cat", L"Full bar"}, &d.top_style)) Commit(c);
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Cat on the clips", L"On Home's recent clips.", 340);
-            if (!dry && u.Segmented(Ui::Id(L"s-hcat"), r, {L"Off", L"On the card", L"Peeking"}, &d.home_cat)) Commit(c);
+            if (!dry && u.Segmented(Ui::Id(L"s-hcat"), r, {L"Off", L"Black cat", L"Drawn cat"}, &d.home_cat)) Commit(c);
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Background", L"", 300);
             int bg = d.bg_gradient ? 1 : 0;
@@ -689,7 +689,7 @@ void SettingsPage(Ctx& pc) {
     if (g_tab == 10) {
         y = Top(L"About TAO", L"");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
-            Row(u, x, ry, w, L"TAO 0.1.8", L"Lightweight game recording and clipping. C++ / Direct3D / Media Foundation, no Electron, no browser, no account.", 10);
+            Row(u, x, ry, w, L"TAO 0.1.9", L"Lightweight game recording and clipping. C++ / Direct3D / Media Foundation, no Electron, no browser, no account.", 10);
             Divider(u, x, ry, w);
             Rect r = Row(u, x, ry, w, L"Log file", L"tao.log next to TAO.exe: useful if something goes wrong.", 200);
             if (!dry && u.Button(Ui::Id(L"ab-log"), r, L"Open log")) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + ExeDir() + L"\\tao.log\"").c_str(), nullptr, SW_SHOWNORMAL);

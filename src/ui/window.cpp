@@ -26,7 +26,7 @@ std::map<uint64_t, std::pair<float, float>> g_scroll;   // id -> (offset, conten
 std::map<std::wstring, ComPtr<ID2D1Bitmap1>> g_thumbs;
 std::map<std::wstring, int64_t> g_thumb_miss;
 const float kSideFull = 216, kSideRail = 68;
-ComPtr<ID2D1Bitmap1> g_logo;
+ComPtr<ID2D1Bitmap1> g_logo, g_cats[2];
 bool g_quick = false;   // the recorder panel under the status pill is open
 std::vector<Rect> g_top_controls;   // clickable things in the top strip (the rest of it drags the window)
 int64_t g_opened_ms = 0;            // when the window opened (startup screen)
@@ -368,24 +368,24 @@ void DrawStatusBar(Ui& u, App& a, float left) {
     std::wstring status = !a.engine_on || !a.s.replay ? L"Replay off" : !a.current_game.empty() ? a.current_game
                         : game_mode ? L"Waiting for a game" : L"Recording the screen";
     float y = 7, h = 34;
-    int style = a.s.top_style;   // 0 pill, 1 the pill is a cat lying down, 2 one bar across the whole top
+    int style = a.s.top_style;   // 0 pill, 1 a cat hangs down from the top of the window at the pill's left end, 2 one bar across the whole top
     bool cat = style == 1;
     if (style == 2) u.Fill({left + 8, -20, u.Width() - left - 8 - 146, kTopH - 2 + 20}, u.th.card, 20);   // only its bottom corners show
-    Rect pill{left + (cat ? 46.f : 16.f), y, std::min(280.f, u.TextWidth(status, kBody) + (cat ? 34.f : 58.f)), h};
+    const float cat_h = 44, cat_w = cat_h * 198 / 128;   // the photo's own proportions
+    Rect pill{left + (cat ? 8 + cat_w - 16 : 16.f), y, std::min(280.f, u.TextWidth(status, kBody) + (cat ? 40.f : 58.f)), h};
     bool hv = u.Hover(pill);
     if (hv) { u.hand = true; u.Tooltip(L"Recorder"); }
     if (style != 2 || hv || g_quick) u.Fill(pill, g_quick || hv ? u.th.hover : cat ? Hex(0x1E1E24) : u.th.card, cat ? h / 2 : 12);
     if (cat) {
-        u.Svg({pill.x - 32, y - 3, 41, 38}, kCatHead);
-        u.Svg({pill.R() - 8, y - 4, 30, 30}, kCatTail);
-        u.Text({pill.x + 16, y, pill.w - 24, h}, status, kBody, u.th.text);
+        if (ID2D1Bitmap* b = page::CatPhoto(u, 6)) u.Image({left + 8, 0, cat_w, cat_h}, b, 1, false);   // hangs from the window's top edge, over the pill's end
+        u.Text({pill.x + 22, y, pill.w - 28, h}, status, kBody, u.th.text);
     } else {
         u.Icon({pill.x + 8, y, 28, h}, game_mode || !a.current_game.empty() ? icon::Game : icon::Monitor, !a.current_game.empty() ? u.th.ok : u.th.sub, kIconSmall);
         u.Text({pill.x + 40, y, pill.w - 48, h}, status, kBody, u.th.text);
     }
     if (hv && u.pressed) g_quick = !g_quick;
     g_top_controls.push_back(pill);
-    float cx = pill.R() + (cat ? 34 : 14);
+    float cx = pill.R() + 14;
     std::wstring clip = L"Clip " + std::to_wstring(a.Effective().seconds) + L"s";
     u.Text({cx, y, 120, h}, clip, kBody, u.th.sub);
     cx += u.TextWidth(clip, kBody) + 10;
@@ -653,7 +653,8 @@ ID2D1Bitmap* Thumb(Ui& u, const std::wstring& clip) {
 }
 
 
-void DropBitmaps() { g_thumbs.clear(); g_thumb_miss.clear(); g_logo.Reset(); g_mark.Reset(); g_quick = false; }
+ID2D1Bitmap* CatPhoto(Ui& u, int res) { auto& b = g_cats[res == 6]; if (!b) b = u.LoadBitmapRes(res); return b.Get(); }
+void DropBitmaps() { g_thumbs.clear(); g_thumb_miss.clear(); g_logo.Reset(); g_mark.Reset(); g_cats[0].Reset(); g_cats[1].Reset(); g_quick = false; }
 
 bool NeedsRestart(const Settings& o, const Settings& s) {
     return o.fps != s.fps || o.width != s.width || o.height != s.height || o.video_kbps != s.video_kbps || o.keyframe_sec != s.keyframe_sec ||

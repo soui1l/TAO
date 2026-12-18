@@ -1,11 +1,11 @@
-﻿#include <winver.h>
+#include <winver.h>
 1 ICON "../assets/tao.ico"
 // game capture hook, written next to TAO.exe on first use (src/game.cpp)
 2 RCDATA "../build/tao_hook.dll"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 0,1,8,0
-PRODUCTVERSION 0,1,8,0
+FILEVERSION 0,1,9,0
+PRODUCTVERSION 0,1,9,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -15,8 +15,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "TAO instant replay"
       VALUE "ProductName", "TAO"
-      VALUE "FileVersion", "0.1.8"
-      VALUE "ProductVersion", "0.1.8"
+      VALUE "FileVersion", "0.1.9"
+      VALUE "ProductVersion", "0.1.9"
       VALUE "OriginalFilename", "TAO.exe"
     END
   END
@@ -29,3 +29,6 @@ END
 3 RCDATA "../assets/tao-256.png"
 // white cat ears for the startup screen (src/ui/window.cpp)
 4 RCDATA "../assets/tao-mark-white.png"
+// cat photos: peeking over the clips card (Home), hanging from the top of the window (status pill)
+5 RCDATA "../assets/cat-peek.png"
+6 RCDATA "../assets/cat-hang.png"

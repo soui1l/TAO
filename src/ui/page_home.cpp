@@ -81,9 +81,11 @@ void Home(Ctx& c) {
     // ---- recent clips ----
     bool show_recent = Widget(a.s, L"recent");
     float lw = w;
-    float top = y, left_bottom = y, right_bottom = y;
+    if (show_recent && a.s.home_cat == 1) y += 48;   // room for the black cat's head above the clips
+    float top = y, left_bottom = y, right_bottom = y, recent_top = y;
     if (show_recent) {
         float sy = Section(u, x, y, lw, L"Recent clips");
+        recent_top = sy;
         if (u.Button(Ui::Id(L"home-all"), {x + lw - 110, y - 2, 110, 30}, L"View all")) Go(kClips);
         auto recent = Library::Get().Recent(6, true);
         if (recent.empty()) {
@@ -113,8 +115,9 @@ void Home(Ctx& c) {
             left_bottom = sy + ((recent.size() + cols - 1) / cols) * (th + 52);
         }
     }
-    // the cat on the clips (Appearance setting): lying on the card batting a clip, or peeking in from the side
-    if (show_recent && a.s.home_cat == 1) u.Svg({x + lw - 420, top + 34 - 72, 240, 120}, kCatOnCard);
+    // the cat on the clips (Appearance setting): the black cat peeking up over the clips, or the drawn one from the side
+    if (show_recent && a.s.home_cat == 1)
+        if (ID2D1Bitmap* b = CatPhoto(u, 5)) { float ch = 96, cw = ch * 507 / 253; u.Image({x + lw - 390, recent_top - ch, cw, ch}, b, 1, false); }
     if (show_recent && a.s.home_cat == 2) u.Svg({x + lw - 96, top + 70, 112, 144}, kCatPeek);
     y = std::max(left_bottom, right_bottom) + 30;
     EndScroll(u, Ui::Id(L"home-scroll"), y);

@@ -39,6 +39,7 @@ void Pill(Ui& u, Rect r, const std::wstring& text, Color c);
 void Spark(Ui& u, Rect r, const std::vector<float>& v, Color c, float max_v = 0);
 ID2D1Bitmap* Thumb(Ui& u, const std::wstring& clip_path);
 ID2D1Bitmap* ImageFile(Ui& u, const std::wstring& path);  // a picture file (cached until the window closes)  // cached thumbnail (nullptr until it exists)
+ID2D1Bitmap* CatPhoto(Ui& u, int res);                    // 5: cat peeking over the clips card, 6: cat hanging from the top
 void DropBitmaps();                                       // window closing / device reset
 
 // Settings edits: changes that need the recorder restarted are held until the user presses Apply.
