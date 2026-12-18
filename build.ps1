@@ -12,12 +12,12 @@ x86_64-w64-mingw32-strip build\tao_hook.dll
 x86_64-w64-mingw32-windres src\tao.rc -O coff -o build\tao.res.o
 if ($LASTEXITCODE) { throw 'windres failed' }
 clang++ -O2 -std=c++20 -static -mwindows -municode -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DUNICODE -D_UNICODE `
-    src\app.cpp src\settings.cpp src\hotkeys.cpp src\recorder.cpp src\library.cpp src\games.cpp src\overlay.cpp src\image.cpp `
+    src\app.cpp src\settings.cpp src\hotkeys.cpp src\recorder.cpp src\library.cpp src\games.cpp src\overlay.cpp src\inputviz.cpp src\discord.cpp src\image.cpp `
     src\link.cpp src\sound.cpp src\menu.cpp src\wgc.cpp src\editor.cpp src\selftest.cpp src\video.cpp src\audio.cpp src\replay.cpp src\game.cpp `
     src\ui\ui.cpp src\ui\window.cpp src\ui\page_home.cpp src\ui\page_clips.cpp src\ui\page_editor.cpp src\ui\page_games.cpp `
     src\ui\page_settings.cpp src\ui\page_perf.cpp build\tao.res.o -o $Out `
     -ld3d11 -ldxgi -ld2d1 -ldwrite -lwindowscodecs -ldwmapi -lshcore -lpdh -lbcrypt -lversion `
-    -lmfplat -lmf -lmfreadwrite -lmfuuid -lole32 -loleaut32 -luuid -lshell32 -lshlwapi -luser32 -lgdi32 -lpsapi -lstrmiids -ldxguid -lruntimeobject -lmmdevapi -lwinmm
+    -lmfplat -lmf -lmfreadwrite -lmfuuid -lole32 -loleaut32 -luuid -lshell32 -lshlwapi -luser32 -lgdi32 -lpsapi -lstrmiids -ldxguid -lruntimeobject -lmmdevapi -lwinmm -ld3dcompiler -lcomdlg32
 if ($LASTEXITCODE) { throw 'compile failed' }
 x86_64-w64-mingw32-strip $Out
 "built $Out ({0:N0} KB)" -f ((Get-Item $Out).Length / 1KB)

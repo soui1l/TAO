@@ -135,6 +135,13 @@ so it also builds with MSVC.
   scan (Steam, Epic, GOG), per-game profiles.
 - **Window link** (`src/link.cpp`): the window runs as its own process (`TAO.exe --ui`) and reads the recorder's status
   from shared memory; commands go back by WM_COPYDATA, accepted only from the same TAO.exe. Nothing is uploaded anywhere.
+- **Keyboard & mouse in clips** (`src/inputviz.cpp`): D2D draws the panel into a small BGRA texture only when a key
+  changes; every encoded frame gets it blended onto its NV12 planes by two tiny shader draws (luma, then half-size
+  chroma) in TAO's own device-context state. Never on screen. Self-tested on a synthetic frame and in a real clip.
+- **Discord** (`src/discord.cpp`): Rich Presence over the Discord app's local pipe (`\\.\pipe\discord-ipc-N`), sent only
+  when something shown changes (at most every 4 s). TAO opens no internet connection.
+- **Memory**: the recorder hands start-up memory back to Windows 3 s after the engine starts and after each save, and
+  the window process does when you switch away; Task Manager then shows ~10-15 MB + the replay buffer for the recorder.
 - **Installer** (`src/setup.cpp`): per-user, no admin, embeds TAO.exe, Start menu + Apps & features entry, uninstall
   keeps clips.
 

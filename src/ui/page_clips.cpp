@@ -331,7 +331,11 @@ ComPtr<ID2D1Bitmap1> g_pv_bmp;
 }  // namespace
 
 bool PreviewIsOpen() { return !g_pv_path.empty(); }
-void PreviewClose() { g_pv.Close(); g_pv_bmp.Reset(); g_pv_path.clear(); }
+void PreviewClose() {
+    bool had = !g_pv_path.empty();
+    g_pv.Close(); g_pv_bmp.Reset(); g_pv_path.clear();
+    if (had) SetProcessWorkingSetSizeEx(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1, 0);   // the player's frames go back to Windows
+}
 
 void PreviewOpen(const std::wstring& path) {
     PreviewClose();

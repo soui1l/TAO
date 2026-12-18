@@ -3,6 +3,7 @@
 #include "pages.h"
 #include "../library.h"
 #include <shellapi.h>
+#include <commdlg.h>
 #include <algorithm>
 #include <cmath>
 
@@ -32,6 +33,40 @@ Rect GridRow(Ui& u, float x, float& y, float w, const std::wstring& label, const
     float cw = w - ctrl_w - 40 < (help.empty() ? 110 : 200) ? std::min(ctrl_w, w - 40) : ctrl_w;   // same rule as Row()
     int cols = std::max(1, (int)(cw / colw));
     return Row(u, x, y, w, label, help, ctrl_w, (n + cols - 1) / cols * 36.f + 20);
+}
+// Color swatches + "Custom..." (Windows' color dialog). hex: RRGGBB. True when changed.
+bool ColorRow(Ui& u, Rect r, std::wstring* hex, uint64_t id) {
+    static const wchar_t* cols[] = {L"FFFFFF", L"000000", L"3A3A40", L"6E6E74", L"C8D46A", L"7C6CF6", L"2EC5F0", L"3FD08A", L"F5B53D", L"F0566A", L"E86DD8"};
+    int n = std::clamp((int)((r.w - 140) / 32), 3, 11);
+    bool changed = false, preset = false;
+    auto swatch = [&](float sx, uint32_t v, bool sel) {
+        Rect sw{sx, r.y + (r.h - 28) / 2, 28, 28};
+        bool hv = u.Hover(sw);
+        if (hv) u.hand = true;
+        u.Circle(sw.x + 14, sw.y + 14, hv ? 13 : 11.5f, Hex(v));
+        u.Circle(sw.x + 14, sw.y + 14, hv ? 13 : 11.5f, u.th.line, false, 1);   // so black shows on the dark card
+        if (sel) u.Circle(sw.x + 14, sw.y + 14, 14.5f, Hex(0xFFFFFF), false, 2);
+        return hv && u.pressed;
+    };
+    for (int i = 0; i < n; i++) {
+        bool sel = _wcsicmp(hex->c_str(), cols[i]) == 0;
+        preset |= sel;
+        if (swatch(r.x + i * 32, wcstoul(cols[i], nullptr, 16), sel) && !sel) { *hex = cols[i]; changed = true; }
+    }
+    float bx = r.x + n * 32 + 6;
+    if (!preset) { swatch(bx, wcstoul(hex->c_str(), nullptr, 16), true); bx += 34; }
+    if (u.Button(Ui::Id(id, 99), {bx, r.y, 100, r.h}, L"Custom...")) {
+        static COLORREF saved[16];
+        uint32_t v = wcstoul(hex->c_str(), nullptr, 16);
+        CHOOSECOLORW cc{sizeof(cc)};
+        cc.hwndOwner = u.Hwnd(); cc.lpCustColors = saved; cc.Flags = CC_FULLOPEN | CC_RGBINIT;
+        cc.rgbResult = RGB(v >> 16 & 255, v >> 8 & 255, v & 255);
+        if (ChooseColorW(&cc)) {
+            wchar_t b[8]; swprintf(b, 8, L"%02X%02X%02X", GetRValue(cc.rgbResult), GetGValue(cc.rgbResult), GetBValue(cc.rgbResult));
+            *hex = b; changed = true;
+        }
+    }
+    return changed;
 }
 Rect Cell(Rect r, int i, float colw) { int cols = std::max(1, (int)(r.w / colw)); return {r.x + (i % cols) * colw, r.y + (i / cols) * 36.f, colw - 6, 32}; }
 
@@ -345,7 +380,7 @@ void SettingsPage(Ctx& pc) {
     static const struct { const wchar_t* name; wchar_t glyph; } kTabs[kSettingsTabs] = {
         {L"Recording", icon::Record}, {L"Audio", icon::Audio}, {L"General", icon::Settings}, {L"Hotkeys", icon::Keyboard},
         {L"Clips & storage", icon::Folder}, {L"Overlay", icon::Monitor}, {L"Privacy", icon::Lock}, {L"Appearance", icon::Color},
-        {L"Backup", icon::Download}, {L"About", icon::Info}};
+        {L"Backup", icon::Download}, {L"Discord", icon::Chat}, {L"About", icon::Info}};
     const float list_w = 212;
     u.Text({pc.r.x + 24, pc.r.y + 28, list_w - 24, 36}, L"Settings", kTitle, u.th.text);
     for (int i = 0; i < kSettingsTabs; i++) {
@@ -451,7 +486,45 @@ void SettingsPage(Ctx& pc) {
     }
 
     if (g_tab == 5) {
-        y = Top(L"Overlay", L"A small status bar over your game. It's never captured in clips. Toggle with " + a.s.Hotkey(L"overlay") + L".");
+        y = Top(L"Overlay", L"Your keys and mouse drawn into clips, and a status bar over your game.");
+        y = Section(u, x, y, w, L"Keyboard & mouse in clips", L"Drawn into your clips and recordings only, never on your screen.");
+        y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+            InputStyle& in = d.input;
+            Rect r = Row(u, x, ry, w, L"Keyboard", L"1-4, Tab, Q W E R, Shift, A S D F, Ctrl, Alt and Space.", 60);
+            if (!dry) { bool v = in.keys; if (u.Toggle(Ui::Id(L"i-keys"), r, &v)) { in.keys = v; Commit(c); } }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Mouse", L"Left, right, wheel and the two side buttons.", 60);
+            if (!dry) { bool v = in.mouse; if (u.Toggle(Ui::Id(L"i-mouse"), r, &v)) { in.mouse = v; Commit(c); } }
+            if (!in.On()) return;
+            Divider(u, x, ry, w);
+            float pw, ph; InputPanelSize(in, 1, &pw, &ph);
+            float ps = std::min(1.f, std::min(440.f, w - 80) / pw);   // big sizes shrink to fit here
+            r = Row(u, x, ry, w, L"Preview", L"Press the keys or click to try it.", pw * ps + 24, ph * ps + 44);
+            if (!dry) {
+                u.Gradient(r, Hex(0x35577A), Hex(0x7A5A35), 10);   // stands in for game footage, to show the background's opacity
+                DrawInputPanel(u.Dc(), u.Dw(), r.x + 12, r.y + 12, ps, in, InputHeld());
+                u.RequestFrame(33);
+            }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Position", L"Corner of the video.", 300);
+            if (!dry && u.Dropdown(Ui::Id(L"i-pos"), r, {L"Top left", L"Top right", L"Bottom left", L"Bottom right"}, &in.pos)) Commit(c);
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Size", L"", 300);
+            if (!dry) { float v = (float)in.scale; if (u.Slider(Ui::Id(L"i-size"), {r.x, r.y, 240, r.h}, &v, 50, 200, 5)) { in.scale = (int)v; Commit(c); }
+                        u.Text({r.x + 246, r.y, 54, r.h}, std::to_wstring(in.scale) + L"%", kSmallBold, u.th.text, kRight); }
+            struct Cr { const wchar_t* n; std::wstring* v; } crs[] = {{L"Keys", &in.key}, {L"Pressed", &in.press}, {L"Letters", &in.text}, {L"Background", &in.bg}};
+            for (auto& cr : crs) {
+                Divider(u, x, ry, w);
+                r = Row(u, x, ry, w, cr.n, L"", 500);
+                if (!dry && ColorRow(u, r, cr.v, Ui::Id(cr.n, 77))) Commit(c);
+            }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Background opacity", L"0% shows only the keys.", 300);
+            if (!dry) { float v = (float)in.bg_op; if (u.Slider(Ui::Id(L"i-bgop"), {r.x, r.y, 240, r.h}, &v, 0, 100, 5)) { in.bg_op = (int)v; Commit(c); }
+                        u.Text({r.x + 246, r.y, 54, r.h}, std::to_wstring(in.bg_op) + L"%", kSmallBold, u.th.text, kRight); }
+        });
+
+        y = Section(u, x, y, w, L"Status bar over your game", L"Never captured in clips. Toggle with " + a.s.Hotkey(L"overlay") + L".");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             Rect r = Row(u, x, ry, w, L"Popup when a clip is saved", L"The TAO logo and the game's name, top centre of the screen for 2 seconds. Never in your clips.", 60);
             if (!dry) { bool v = d.clip_popup; if (u.Toggle(Ui::Id(L"o-pop"), r, &v)) { d.clip_popup = v; Commit(c); } }
@@ -470,18 +543,18 @@ void SettingsPage(Ctx& pc) {
             if (!dry) { float v = (float)d.overlay_opacity; if (u.Slider(Ui::Id(L"o-op"), {r.x, r.y, 240, r.h}, &v, 20, 100, 5)) { d.overlay_opacity = (int)v; Commit(c); }
                         u.Text({r.x + 246, r.y, 54, r.h}, std::to_wstring(d.overlay_opacity) + L"%", kSmallBold, u.th.text, kRight); }
             Divider(u, x, ry, w);
-            r = GridRow(u, x, ry, w, L"Show", L"Keyboard & mouse shows the keys and mouse buttons you're holding.", 7, 186, 558);
+            r = GridRow(u, x, ry, w, L"Show", L"", 6, 186, 558);
             if (!dry) {
                 struct Ck { const wchar_t* n; bool* v; } cks[] = {{L"Recording status", &d.ov_rec}, {L"Recording time", &d.ov_time}, {L"Microphone", &d.ov_mic},
-                                                               {L"FPS", &d.ov_fps}, {L"Game name", &d.ov_game}, {L"TAO CPU/RAM", &d.ov_perf},
-                                                               {L"Keyboard & mouse", &d.ov_input}};
-                for (int i = 0; i < 7; i++) if (u.Checkbox(Ui::Id(cks[i].n, 41), Cell(r, i, 186), cks[i].v, cks[i].n)) Commit(c);
+                                                               {L"FPS", &d.ov_fps}, {L"Game name", &d.ov_game}, {L"TAO CPU/RAM", &d.ov_perf}};
+                for (int i = 0; i < 6; i++) if (u.Checkbox(Ui::Id(cks[i].n, 41), Cell(r, i, 186), cks[i].v, cks[i].n)) Commit(c);
             }
         });
+
     }
 
     if (g_tab == 6) {
-        y = Top(L"Privacy", L"TAO never uploads anything and has no account or telemetry. Everything stays on this PC.");
+        y = Top(L"Privacy", L"TAO never uploads anything and has no account or telemetry. Everything stays on this PC. (Your Discord status is set through the Discord app: Settings > Discord.)");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             Rect r = Row(u, x, ry, w, L"Pause when I'm away", L"Stop recording after this long without keyboard/mouse input (not while a game runs).", 200);
             int mins[] = {0, 5, 10, 15, 30, 60};
@@ -596,9 +669,27 @@ void SettingsPage(Ctx& pc) {
     }
 
     if (g_tab == 9) {
+        y = Top(L"Discord", L"Show TAO on your Discord profile, like a game. TAO only tells the Discord app on this PC.");
+        y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+            Rect r = Row(u, x, ry, w, L"Show TAO on my Discord profile", DiscordRunning() ? L"Discord is open: your friends see \"TAO\" with what it's doing." : L"Discord isn't open right now. TAO shows up as soon as it is.", 60);
+            if (!dry) { bool v = d.discord_rpc; if (u.Toggle(Ui::Id(L"dc-on"), r, &v)) { d.discord_rpc = v; Commit(c); } }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Show the game", L"The game's name, e.g. \"Deadlock\" (otherwise just \"TAO\").", 60);
+            if (!dry) { bool v = d.discord_game; if (u.Toggle(Ui::Id(L"dc-game"), r, &v)) { d.discord_game = v; Commit(c); } }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"\"Get TAO\" button", L"A public https:// link where friends can download TAO. Empty: no button.", 360);
+            if (!dry) { std::wstring t = d.discord_url; if (u.TextInput(Ui::Id(L"dc-url"), r, &t, L"https://", true)) { d.discord_url = t; Commit(c); } }
+            if (!d.discord_url.empty() && d.discord_url.rfind(L"https://", 0) != 0) {
+                Divider(u, x, ry, w);
+                Row(u, x, ry, w, L"That link won't show", L"Discord only accepts links that start with https://", 10);
+            }
+        });
+    }
+
+    if (g_tab == 10) {
         y = Top(L"About TAO", L"");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
-            Row(u, x, ry, w, L"TAO 1.0", L"Lightweight game recording and clipping. C++ / Direct3D / Media Foundation, no Electron, no browser, no account.", 10);
+            Row(u, x, ry, w, L"TAO 0.1.8", L"Lightweight game recording and clipping. C++ / Direct3D / Media Foundation, no Electron, no browser, no account.", 10);
             Divider(u, x, ry, w);
             Rect r = Row(u, x, ry, w, L"Log file", L"tao.log next to TAO.exe: useful if something goes wrong.", 200);
             if (!dry && u.Button(Ui::Id(L"ab-log"), r, L"Open log")) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + ExeDir() + L"\\tao.log\"").c_str(), nullptr, SW_SHOWNORMAL);

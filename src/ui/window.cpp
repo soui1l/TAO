@@ -93,6 +93,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CHAR: if (w >= 32) { u.chars.push_back((wchar_t)w); InvalidateRect(h, nullptr, FALSE); } return 0;
     case WM_SETCURSOR: if (LOWORD(l) == HTCLIENT) { SetCursor(LoadCursorW(nullptr, u.hand ? IDC_HAND : IDC_ARROW)); return TRUE; } break;
     case WM_SIZE: u.Resize(); InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_ACTIVATEAPP: if (!w) SetProcessWorkingSetSizeEx(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1, 0); break;   // back in the game: give the UI's memory back
     case WM_DPICHANGED: {
         RECT* r = (RECT*)l;
         SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -808,6 +809,13 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
         if (p == page::kSettings)
             for (int t = 1; t < page::kSettingsTabs; t++) { page::SettingsTab(t); shoot(L"settings_tab" + std::to_wstring(t), 8); }
         if (p == page::kSettings) page::SettingsTab(0);
+    }
+    {   // Overlay tab with the keyboard + mouse in clips card switched on (it sits below the first screen: render tall)
+        InputStyle saved = TheApp().s.input; TheApp().s.input.keys = TheApp().s.input.mouse = true;   // the page follows the live settings
+        SetWindowPos(g_wnd, nullptr, 0, 0, 1320, 1900, SWP_NOMOVE | SWP_NOZORDER);
+        g_page = page::kSettings; page::SettingsTab(5); shoot(L"settings_overlay_input", 8);
+        SetWindowPos(g_wnd, nullptr, 0, 0, 1320, 860, SWP_NOMOVE | SWP_NOZORDER);
+        TheApp().s.input = saved; page::SettingsTab(0);
     }
     g_page = page::kHome; g_opened_ms = NowMs() - 300; shoot(L"splash", 2); g_opened_ms = 0;   // the startup screen
     g_quick = true; shoot(L"quick_panel", 8); g_quick = false;   // the recorder panel under the status pill

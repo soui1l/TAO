@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
+#include <ctime>
 
 static std::wstring g_dir;
 static std::mutex g_log_m;
@@ -92,6 +93,11 @@ void LogMem(const std::wstring& what) {
         pm.PrivateUsage / 1048576.0, ring / 1048576.0, (pm.PrivateUsage - ring) / 1048576.0, pm.WorkingSetSize / 1048576.0);
 }
 
+// Memory touched only at start-up (driver/encoder set-up, the GPU's frame surfaces on integrated graphics) stays in
+// the working set until Windows needs it; handing it back right away drops TAO from ~140 MB to ~10 MB + the replay
+// buffer in Task Manager. Nothing in use is freed: pages TAO touches again come straight back.
+static void TrimMemory() { SetProcessWorkingSetSizeEx(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1, 0); }
+
 HRESULT App::StartEngine() {
     if (engine_on) return S_OK;
     Settings e = Effective();
@@ -121,6 +127,7 @@ HRESULT App::StartEngine() {
     engine_since = Now100ns();
     rec.want_keyframe = [this] { video.ForceKeyframe(); };
     UpdateTray();
+    SetTimer(hwnd, 4, 3000, nullptr);   // trim once the encoder has warmed up
     return S_OK;
 }
 
@@ -169,6 +176,7 @@ void App::Apply(const Settings& ns) {
     mic.monitor_on = s.monitor_mic;
     mic.SetGate(s.noise_gate, s.gate_db);
     mic.ptt_mode = s.ptt;
+    video.SetInputStyle(s.input);
     hotkeys.Apply(hwnd, s, L"");
     SetStartup(s.start_with_windows);
     OverlayUpdate();
@@ -251,6 +259,7 @@ void App::SaveReplay(bool long_clip) {
             if (s.clip_popup) { Log("clip saved: %ls", path.c_str()); ClipPopup(L"Clip saved", game.empty() ? L"Desktop" : game); }
             else Notify(L"Clip saved", path.substr(path.find_last_of(L'\\') + 1) + L"  (click to show)");
             MainWindowRefresh();
+            SetTimer(hwnd, 4, 4000, nullptr);   // after the popup: the muxer's buffers go back too
         });
     }).detach();
 }
@@ -386,7 +395,9 @@ void App::UpdateTray() {
 
 void App::SamplePerf() {
     int64_t cpu = ProcessCpu(), t = Now100ns();
-    PROCESS_MEMORY_COUNTERS_EX pm{}; GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pm, sizeof pm);
+    struct : PROCESS_MEMORY_COUNTERS_EX { SIZE_T PrivateWorkingSetSize; ULONG64 SharedCommitUsage; } pm{};   // _EX2 (not in our SDK headers)
+    pm.cb = sizeof pm;
+    if (!GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pm, sizeof pm)) GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pm, sizeof(PROCESS_MEMORY_COUNTERS_EX));
     uint64_t bytes = video.track.bytes;
     for (Track* a : audio) bytes += a->bytes;
     int64_t frames = video.stats.frames, dropped = video.stats.dropped;
@@ -395,7 +406,7 @@ void App::SamplePerf() {
         double secs = (t - g_last_t) / 1e7;
         PerfSample p{};
         p.cpu = (float)(100.0 * (cpu - g_last_cpu) / (t - g_last_t) / std::thread::hardware_concurrency());
-        p.ram_mb = pm.PrivateUsage / 1048576.f;
+        p.ram_mb = (pm.PrivateWorkingSetSize ? pm.PrivateWorkingSetSize : pm.WorkingSetSize) / 1048576.f;   // Task Manager's "Memory" column
         p.fps = engine_on ? (float)((frames - g_last_frames) / secs) : 0;
         p.dropped = engine_on ? (float)(dropped - g_last_dropped) : 0;
         p.kbps = engine_on && bytes >= g_last_bytes ? (float)((bytes - g_last_bytes) * 8 / 1000.0 / secs) : 0;
@@ -471,6 +482,7 @@ static LRESULT CALLBACK AppProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         return 0;
     case WM_TIMER:
+        if (w == 4) { KillTimer(h, 4); TrimMemory(); return 0; }
         if (w == 1) {
             a.SamplePerf();
             static int n = 0;
@@ -480,13 +492,19 @@ static LRESULT CALLBACK AppProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                     (long long)a.video.stats.dropped.load(), p.cpu, p.ram_mb, p.buffer_mb);
             }
             extern void PolicyTick(); PolicyTick();   // game detection, inactivity/privacy pause (src/games.cpp)
+            {   // Discord profile: what TAO is doing, and since when (sent only when it changes)
+                static DiscordState last; static int64_t since = _time64(nullptr);
+                DiscordState ds;
+                ds.on = a.s.discord_rpc; ds.show_game = a.s.discord_game; ds.url = a.s.discord_url; ds.game = a.current_game;
+                ds.mode = a.rec.Active() ? (a.rec.Paused() ? 2 : 1) : !a.engine_on ? 3 : a.replay_paused ? 2 : 0;
+                if (ds.mode != last.mode || ds.game != last.game) since = _time64(nullptr);
+                ds.since = since; last = ds;
+                DiscordUpdate(ds);
+            }
             if (a.rec.Active() || a.overlay_visible) OverlayUpdate();
-            // keyboard & mouse on the overlay: checked 20x a second only while it's shown
-            if (a.s.overlay && a.s.ov_input && a.overlay_visible) SetTimer(h, 2, 50, nullptr); else KillTimer(h, 2);
             LinkPublish(a);
         }
         if (w == 3) LinkPublish(a);   // the window process is open: 10x a second
-        if (w == 2 && OverlayInputChanged()) OverlayUpdate();
         return 0;
     case WM_QUERYENDSESSION: return TRUE;
     case WM_ENDSESSION: if (w) { a.StopRecording(false); a.StopEngine(); } return 0;   // Windows shutting down: finish the file

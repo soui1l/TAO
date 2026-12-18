@@ -135,7 +135,6 @@ void OpenEditorWith(const std::wstring& clip);
 void OverlayUpdate();
 void OverlayDestroy();
 bool DisplayRect(int number, RECT* out);   // display 1 = main, then left to right (same numbering as recording)
-bool OverlayInputChanged();   // held keys/mouse buttons changed since the last check (overlay input display)
 bool EditorBusy();
 // clip sound + popup (src/sound.cpp, src/overlay.cpp)
 void PlayClipSound(const Settings& s);

@@ -62,6 +62,7 @@ HRESULT SetU32(ICodecAPI* api, const GUID& g, UINT32 v) {
 HRESULT VideoEngine::Start(const Settings& s) {
     s_ = s;
     HR(Init());
+    iv_.reset(NewInputViz(s.input));
     run_ = true;
     th_ = std::thread([this] { Loop(); });
     return S_OK;
@@ -592,6 +593,7 @@ void VideoEngine::Loop() {
             } else if (credits_ > 0) {
                 int k = (int)(n % kPool);
                 ctx_->CopyResource(pool_tex_[k].Get(), latest_.Get());
+                InputVizDraw(iv_.get(), dev_.Get(), ctx_.Get(), pool_tex_[k].Get(), s_.width, s_.height);   // keys/mouse, if on
                 pool_[k]->SetSampleTime(t0 + n * period);
                 pool_[k]->SetSampleDuration(period);
                 if (SUCCEEDED(mft_->ProcessInput(in_id_, pool_[k].Get(), 0))) { credits_--; stats.frames++; lat_pts_[n % 16] = t0 + n * period; lat_t_[n % 16] = Now100ns(); }
@@ -699,7 +701,10 @@ void VideoEngine::PollWindow() {
 
 // CPU encoder path: copy the converted NV12 frame to memory and run Windows' software H.264 encoder synchronously.
 HRESULT VideoEngine::SubmitSoftware(int64_t t, int64_t dur) {
-    ctx_->CopyResource(staging_.Get(), latest_.Get());
+    ID3D11Texture2D* src = latest_.Get();
+    ctx_->CopyResource(pool_tex_[0].Get(), src);   // the pool is idle on this path: compose the keys/mouse overlay there
+    if (InputVizDraw(iv_.get(), dev_.Get(), ctx_.Get(), pool_tex_[0].Get(), s_.width, s_.height)) src = pool_tex_[0].Get();
+    ctx_->CopyResource(staging_.Get(), src);
     D3D11_MAPPED_SUBRESOURCE m;
     HR(ctx_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &m));
     UINT w = s_.width, h = s_.height;

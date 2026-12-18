@@ -45,8 +45,9 @@ a game runs); Desktop records a whole display. Pages:
   game capture, hotkey.
 - **Settings**: one tab per group, each on its own: Recording (replay length 15 s to 3 min, quality presets, codec
   H.264/HEVC/AV1, encoder), Audio (system, mic, game only, Discord tracks; noise gate/suppression/echo cancellation),
-  General, Hotkeys, Clips & storage, Overlay (status, FPS, mic, keyboard & mouse), Privacy, Appearance (accent color,
-  sidebar that opens on hover), Backup, About.
+  General, Hotkeys, Clips & storage, Overlay (keyboard & mouse drawn into clips with your own colors, size and corner;
+  status bar over the game), Privacy, Appearance (accent color, sidebar that opens on hover), Backup, Discord (TAO on
+  your Discord profile with the game, optional download button), About.
 - **Performance**: TAO's own CPU, GPU, RAM and encoder load while you play.
 
 The window is its own process: closing it gives all its memory back while recording continues in the tray

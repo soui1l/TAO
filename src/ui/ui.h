@@ -53,7 +53,7 @@ constexpr wchar_t Home = 0xE80F, Video = 0xE714, Edit = 0xE70F, Game = 0xE7FC, R
                   Undo = 0xE7A7, Redo = 0xE7A6, ZoomIn = 0xE8A3, ZoomOut = 0xE71F, Bookmark = 0xE8A4, Shield = 0xEA18,
                   Download = 0xE896, Up = 0xE70E, Down = 0xE70D, More = 0xE712, Link = 0xE71B, Eye = 0xE7B3, Clock = 0xE823,
                   Storage = 0xEDA2, Monitor = 0xE7F4, Window = 0xE737, Lock = 0xE72E, Merge = 0xEA3C, Color = 0xE790,
-                  Transition = 0xE8AB, Prev = 0xE892, Next = 0xE893, FrameBack = 0xE76B, FrameFwd = 0xE76C, Open = 0xE8E5;
+                  Transition = 0xE8AB, Chat = 0xE8BD, Prev = 0xE892, Next = 0xE893, FrameBack = 0xE76B, FrameFwd = 0xE76C, Open = 0xE8E5;
 }
 
 struct Theme {

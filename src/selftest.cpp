@@ -7,6 +7,37 @@
 #include <mmsystem.h>
 #include <cstdio>
 
+// One decoded frame (BGRA, top-down) at `sec` seconds into a clip.
+static std::vector<uint8_t> FrameAt(const std::wstring& path, double sec, UINT32* w, UINT32* h) {
+    ComPtr<IMFAttributes> a; MFCreateAttributes(&a, 1);
+    a->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
+    ComPtr<IMFSourceReader> r;
+    if (HRESULT hr = MFCreateSourceReaderFromURL(path.c_str(), a.Get(), &r); FAILED(hr)) { Log("FrameAt: open 0x%08lx", (unsigned long)hr); return {}; }
+    ComPtr<IMFMediaType> t; MFCreateMediaType(&t);
+    t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video); t->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+    if (HRESULT hr = r->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, t.Get()); FAILED(hr)) { Log("FrameAt: type 0x%08lx", (unsigned long)hr); return {}; }
+    ComPtr<IMFMediaType> cur; r->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &cur);
+    MFGetAttributeSize(cur.Get(), MF_MT_FRAME_SIZE, w, h);
+    PROPVARIANT pos; PropVariantInit(&pos); pos.vt = VT_I8; pos.hVal.QuadPart = (LONGLONG)(sec * 1e7);
+    r->SetCurrentPosition(GUID_NULL, pos);
+    for (int tries = 0; tries < 30; tries++) {
+        DWORD idx, fl; LONGLONG ts; ComPtr<IMFSample> s;
+        if (HRESULT hr = r->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &idx, &fl, &ts, &s); FAILED(hr) || (fl & MF_SOURCE_READERF_ENDOFSTREAM)) { Log("FrameAt: read 0x%08lx fl %lu", (unsigned long)hr, (unsigned long)fl); return {}; }
+        ComPtr<IMFMediaBuffer> b; BYTE* data = nullptr; DWORD len = 0;
+        if (!s || FAILED(s->ConvertToContiguousBuffer(&b)) || FAILED(b->Lock(&data, nullptr, &len))) continue;
+        LONG stride = (LONG)MFGetAttributeUINT32(cur.Get(), MF_MT_DEFAULT_STRIDE, *w * 4);   // negative: bottom-up rows
+        std::vector<uint8_t> px;
+        if (len >= (DWORD)std::abs(stride) * *h) {
+            px.resize((size_t)*w * *h * 4);
+            BYTE* line0 = stride < 0 ? data + (size_t)-stride * (*h - 1) : data;
+            for (UINT32 y = 0; y < *h; y++) memcpy(&px[(size_t)y * *w * 4], line0 + (LONG)y * stride, (size_t)*w * 4);
+        }
+        b->Unlock();
+        return px;
+    }
+    return {};
+}
+
 int SelfTest(App& a, const std::wstring& out) {
     FILE* f = _wfopen(out.c_str(), L"w");
     if (!f) return 2;
@@ -42,7 +73,39 @@ int SelfTest(App& a, const std::wstring& out) {
         DeleteFileW(ini.c_str());
     }
 
-    // --- instant replay ---
+    // --- keyboard + mouse overlay on the GPU, on a made-up gray NV12 frame (nothing captured) ---
+    {
+        ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx;
+        int ky = -1, kv = -1, bgy = -1, out = -1;
+        const UINT W = 1920, H = 1080;
+        if (SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx))) {
+            std::vector<uint8_t> init(W * H * 3 / 2, 128);
+            D3D11_SUBRESOURCE_DATA sd{init.data(), W};
+            D3D11_TEXTURE2D_DESC td{W, H, 1, 1, DXGI_FORMAT_NV12, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+            InputStyle is; is.keys = true; is.key = L"FF0000";   // bottom left, 100%, black background at 40%
+            std::unique_ptr<InputViz, InputVizDeleter> iv(NewInputViz(is));
+            ComPtr<ID3D11Texture2D> fr, st;
+            if (SUCCEEDED(dev->CreateTexture2D(&td, &sd, &fr)) && InputVizDraw(iv.get(), dev.Get(), ctx.Get(), fr.Get(), W, H)) {
+                td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                D3D11_MAPPED_SUBRESOURCE m;
+                if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &st))) {
+                    ctx->CopyResource(st.Get(), fr.Get());
+                    if (SUCCEEDED(ctx->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) {
+                        auto* p = (const uint8_t*)m.pData;   // key W's left edge: frame (128, 958); its chroma sample (64, 479)
+                        ky = p[958 * m.RowPitch + 128]; kv = p[(H + 479) * m.RowPitch + 64 * 2 + 1];
+                        bgy = p[996 * m.RowPitch + 28]; out = p[10 * m.RowPitch + 10];
+                        ctx->Unmap(st.Get(), 0);
+                    }
+                }
+            }
+        }
+        check(std::abs(ky - 63) <= 3 && std::abs(kv - 240) <= 4, "keyboard overlay: a red key comes out red (Y 63, V 240)", ky * 1000.0 + kv);
+        check(std::abs(bgy - 83) <= 3 && out == 128, "keyboard overlay: 40% background blends, the rest of the frame untouched", bgy);
+    }
+
+    // --- instant replay (with the keyboard + mouse panel drawn in: solid blue background, so a crop shows only the panel) ---
+    InputStyle tis; tis.keys = tis.mouse = true; tis.bg = L"0000FF"; tis.bg_op = 100;
+    a.video.SetInputStyle(tis);
     Sleep(8000);
     std::wstring path = T + L"tao_selftest.mp4";
     DeleteFileW(path.c_str());
@@ -54,6 +117,25 @@ int SelfTest(App& a, const std::wstring& out) {
     double secs = 0; int frames = 0, astreams = 0;
     hr = ProbeClip(path, &secs, &frames, &astreams);
     check(SUCCEEDED(hr), "clip readable by Windows demuxer", (double)(uint32_t)hr);
+    a.video.SetInputStyle(a.s.input);
+    {
+        UINT32 fw = 0, fh = 0;
+        auto px = FrameAt(path, 2.0, &fw, &fh);
+        float s = fh / 1080.f, pw = 0, ph = 0; InputPanelSize(tis, s, &pw, &ph);
+        int tw = ((int)ceilf(pw) + 1) & ~1, th = ((int)ceilf(ph) + 1) & ~1, mg = (int)std::round(24 * s);
+        int x0 = mg & ~1, y0 = ((int)fh - th - mg) & ~1;
+        int b = -1, g = -1, r = -1;
+        if (!px.empty() && y0 >= 0) {
+            const uint8_t* q = &px[((size_t)(y0 + th / 2) * fw + x0 + 3) * 4];   // panel background, left edge
+            b = q[0]; g = q[1]; r = q[2];
+            std::vector<uint8_t> crop((size_t)tw * th * 4);   // only the panel: nothing else from the screen is kept
+            for (int y = 0; y < th; y++) memcpy(&crop[(size_t)y * tw * 4], &px[((size_t)(y0 + y) * fw + x0) * 4], (size_t)tw * 4);
+            for (size_t i = 3; i < crop.size(); i += 4) crop[i] = 255;   // the decoder leaves alpha at 0
+            SaveImage(out + L".input.png", crop.data(), tw, th, tw * 4, false);
+        }
+        fprintf(f, "INFO  input panel check: frame %ux%u (%zu bytes), panel at %d,%d size %dx%d, bgr %d %d %d\n", fw, fh, px.size(), x0, y0, tw, th, b, g, r);
+        check(b > 180 && g < 70 && r < 70, "keyboard + mouse panel is in the saved clip (bottom left)", b);
+    }
     check(secs >= 5.0 && secs <= 6.2, "duration 5-6.2 s (starts on a keyframe <=1 s early)", secs);
     double fps = frames / (secs > 0 ? secs : 1);
     check(fps >= a.s.fps * 0.9 && fps <= a.s.fps * 1.05, "frame rate within 10% of target", fps);
@@ -164,6 +246,35 @@ int SelfTest(App& a, const std::wstring& out) {
             check(own < 0.02f, "system audio leaves out TAO's own sounds", own);
         } else fprintf(f, "INFO  system audio check skipped: something else is playing (level %.2f)\n", quiet);
     }
+
+    // --- Discord: handshake + status over the local pipe, against a stand-in for the Discord app (skipped if Discord runs) ---
+    if (!DiscordRunning()) {
+        HANDLE sp = CreateNamedPipeW(L"\\\\.\\pipe\\discord-ipc-0", PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 65536, 65536, 0, nullptr);
+        std::string hello, act;
+        std::thread srv([&] {
+            auto frame = [&](std::string* out) {
+                int32_t hd[2]; DWORD n = 0;
+                if (!ReadFile(sp, hd, 8, &n, nullptr) || n != 8) return false;
+                out->assign(hd[1], '\0');
+                return ReadFile(sp, out->data(), hd[1], &n, nullptr) && n == (DWORD)hd[1];
+            };
+            auto reply = [&](const char* j) { int32_t hd[2] = {1, (int32_t)strlen(j)}; DWORD n; WriteFile(sp, hd, 8, &n, nullptr); WriteFile(sp, j, hd[1], &n, nullptr); };
+            if (!ConnectNamedPipe(sp, nullptr) && GetLastError() != ERROR_PIPE_CONNECTED) return;
+            if (frame(&hello)) reply("{\"cmd\":\"DISPATCH\",\"evt\":\"READY\"}");
+            if (frame(&act)) reply("{\"cmd\":\"SET_ACTIVITY\",\"evt\":null}");
+        });
+        DiscordState ds; ds.on = true; ds.game = L"Bob's \"Quote\" Game"; ds.mode = 0; ds.since = 1700000000; ds.url = L"https://example.com/tao";
+        DiscordUpdate(ds);
+        for (int i = 0; i < 50 && act.empty(); i++) Sleep(100);
+        if (act.empty()) { CancelIoEx(sp, nullptr); DisconnectNamedPipe(sp); }
+        srv.join();
+        CloseHandle(sp);
+        check(hello.find("\"client_id\":\"1583451939943751702\"") != std::string::npos, "discord: handshake with TAO's application id", (double)hello.size());
+        check(act.find("\"details\":\"Bob's \\\"Quote\\\" Game\"") != std::string::npos && act.find("\"state\":\"Instant replay on\"") != std::string::npos &&
+              act.find("\"start\":1700000000000") != std::string::npos && act.find("\"url\":\"https://example.com/tao\"") != std::string::npos,
+              "discord: status has the game (escaped), state, start time and button", (double)act.size());
+        DiscordUpdate(DiscordState{});   // off again
+    } else fprintf(f, "INFO  discord check skipped: the Discord app is running\n");
 
     // --- clip names: "<Game> <N>", one more than the highest number already in the folder ---
     {

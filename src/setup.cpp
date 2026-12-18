@@ -79,7 +79,7 @@ static int Install() {
     HKEY k;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, kUninstKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
         SetStr(k, L"DisplayName", L"TAO");
-        SetStr(k, L"DisplayVersion", L"0.1.7");
+        SetStr(k, L"DisplayVersion", L"0.1.8");
         SetStr(k, L"Publisher", L"TAO");
         SetStr(k, L"DisplayIcon", exe);
         SetStr(k, L"InstallLocation", g_dir);

@@ -62,7 +62,7 @@ void Perf(Ctx& c) {
 
     struct Tile { const wchar_t* name; float val; const wchar_t* fmt; const wchar_t* help; };
     Tile tiles[] = {
-        {L"TAO CPU", cur.cpu, L"%.2f %%", L"of the whole machine"}, {L"TAO RAM", cur.ram_mb, L"%.0f MB", L"private memory"},
+        {L"TAO CPU", cur.cpu, L"%.2f %%", L"of the whole machine"}, {L"TAO RAM", cur.ram_mb, L"%.0f MB", L"as in Task Manager"},
         {L"GPU 3D", g_gpu.g3d, L"%.1f %%", L"TAO's share of the 3D engine"}, {L"GPU encoder", g_gpu.enc, L"%.1f %%", L"video encode engine"},
         {L"Recording FPS", cur.fps, L"%.0f", L"frames encoded per second"}, {L"Dropped frames", (float)a.video.stats.dropped.load(), L"%.0f", L"since the recorder started"},
         {L"Encoding latency", cur.enc_ms, L"%.1f ms", L"frame in -> packet out"}, {L"Bitrate", cur.kbps / 1000, L"%.1f Mbps", L"video + audio"},

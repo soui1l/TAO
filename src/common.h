@@ -84,6 +84,34 @@ struct GameProfile {
     bool hidden = false;                // removed by the user: detection won't list it again
 };
 
+// Keyboard + mouse drawn into the recorded video, never on screen (src/inputviz.cpp; Settings > Overlay).
+struct InputStyle {
+    bool keys = false, mouse = false;
+    int pos = 2, scale = 100, bg_op = 40;   // pos: 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right; scale/bg_op in %
+    std::wstring key = L"3A3A40", press = L"C8D46A", text = L"FFFFFF", bg = L"000000";   // RRGGBB
+    bool On() const { return keys || mouse; }
+};
+struct ID2D1DeviceContext; struct IDWriteFactory;
+uint32_t InputHeld();   // one bit per panel key + mouse button, held right now
+void InputPanelSize(const InputStyle& st, float s, float* w, float* h);   // s: size multiplier (1 = 1080p at 100%)
+void DrawInputPanel(ID2D1DeviceContext* dc, IDWriteFactory* dw, float x, float y, float s, const InputStyle& st, uint32_t held);
+struct InputViz;
+struct InputVizDeleter { void operator()(InputViz* v) const; };
+InputViz* NewInputViz(const InputStyle& st);
+void InputVizStyle(InputViz* v, const InputStyle& st);   // any thread
+bool InputVizDraw(InputViz* v, ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* nv12, int w, int h);  // false: off
+
+// Discord Rich Presence (src/discord.cpp). mode: 0 instant replay on, 1 recording, 2 paused, 3 not recording.
+struct DiscordState {
+    bool on = false, show_game = true;
+    int mode = 3;
+    std::wstring game, url;
+    int64_t since = 0;   // unix seconds: Discord shows the time elapsed since then
+    bool operator==(const DiscordState&) const = default;
+};
+void DiscordUpdate(const DiscordState& s);   // cheap when nothing changed: call it as often as you like
+bool DiscordRunning();                         // the Discord app is open on this PC
+
 struct Settings {
     // video
     bool replay = true;                 // instant replay buffer on
@@ -122,8 +150,12 @@ struct Settings {
     int clip_sound_vol = 70;            // %
     std::wstring clip_sound_file;       // own sound (copied next to TAO.exe, max 5 s); empty = TAO's built-in sound
     // overlay
-    bool overlay = false, ov_rec = true, ov_time = true, ov_mic = true, ov_fps = true, ov_game = true, ov_perf = false, ov_input = false;  // ov_input: keys/mouse buttons held
+    bool overlay = false, ov_rec = true, ov_time = true, ov_mic = true, ov_fps = true, ov_game = true, ov_perf = false;
     int overlay_pos = 1, overlay_scale = 100, overlay_opacity = 85;  // pos: 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right
+    InputStyle input;                   // keyboard + mouse in clips
+    // Discord: "TAO" on the user's Discord profile (only via the Discord app on this PC); optional download button
+    bool discord_rpc = true, discord_game = true;
+    std::wstring discord_url;
     // hotkeys: action key -> combo ("" = off)
     std::vector<std::pair<std::wstring, std::wstring>> hotkeys;
     // games
@@ -178,6 +210,7 @@ public:
     void ForceKeyframe() { want_key_ = true; }       // next frame becomes a keyframe (file recording start/resume)
     void RequestScreenshot(ShotFn done);             // answered on the capture thread with the next source frame
     void SetPaused(bool p) { paused_ = p; }          // privacy/inactivity pause: frames stop going to the encoder
+    void SetInputStyle(const InputStyle& st) { if (iv_) InputVizStyle(iv_.get(), st); }  // live: no restart
     Track track;
     Stats stats;
     std::wstring encoder_name;
@@ -204,6 +237,7 @@ private:
     // window capture
     void PollWindow();
     std::unique_ptr<WinCap, WinCapDeleter> wgc_;
+    std::unique_ptr<InputViz, InputVizDeleter> iv_;
     Proc win_;
     UINT win_w_ = 0, win_h_ = 0;
     ID3D11Texture2D* win_src_ = nullptr;

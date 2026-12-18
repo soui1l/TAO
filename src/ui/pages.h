@@ -10,7 +10,7 @@ namespace page {
 using namespace ui;
 
 enum Page { kHome, kClips, kEditor, kGames, kSettings, kPerf, kPageCount };
-constexpr int kSettingsTabs = 10;  // Recording, Audio, General, Hotkeys, Clips & storage, Overlay, Privacy, Appearance, Backup, About
+constexpr int kSettingsTabs = 11;  // Recording, Audio, General, Hotkeys, Clips & storage, Overlay, Privacy, Appearance, Backup, Discord, About
 struct NavItem { Page p; const wchar_t* name; wchar_t glyph; const wchar_t* key; };
 const NavItem* Nav();             // kPageCount entries
 

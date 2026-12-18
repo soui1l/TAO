@@ -29,27 +29,11 @@ bool MonitorRect(int number, RECT* out) {  // same numbering as the engine: 1 = 
     return true;
 }
 
-// Keys and mouse buttons held right now ("W  Shift  LMB"), for the Keyboard & mouse piece.
-std::wstring HeldKeys() {
-    std::wstring s; int n = 0;
-    for (UINT vk = 1; vk < 0xFF && n < 8; vk++) {
-        if (vk >= VK_LSHIFT && vk <= VK_RMENU) continue;   // left/right variants: the plain Shift/Ctrl/Alt are reported too
-        if (!(GetAsyncKeyState(vk) & 0x8000)) continue;
-        std::wstring k = vk == VK_LBUTTON ? L"LMB" : vk == VK_RBUTTON ? L"RMB" : vk == VK_SHIFT ? L"Shift" : vk == VK_CONTROL ? L"Ctrl" : vk == VK_MENU ? L"Alt" : Hotkeys::Format(0, vk);
-        if (k.empty()) continue;
-        s += (n++ ? L"  " : L"") + k;
-    }
-    return s;
-}
-std::wstring g_held;
-
 LRESULT CALLBACK OvProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_NCHITTEST) return HTTRANSPARENT;
     return DefWindowProcW(h, m, w, l);
 }
 }  // namespace
-
-bool OverlayInputChanged() { std::wstring h = HeldKeys(); if (h == g_held) return false; g_held = h; return true; }
 
 bool DisplayRect(int number, RECT* out) { return MonitorRect(number, out); }
 
@@ -100,7 +84,6 @@ void OverlayUpdate() {
     if (s.ov_fps && a.engine_on && a.video.stats.source_fps > 0) { wchar_t b[32]; swprintf(b, 32, L"%.0f FPS", a.video.stats.source_fps.load()); parts.push_back({0, 0, b}); }
     if (s.ov_game && !a.current_game.empty()) parts.push_back({0, 0, a.current_game.substr(0, 28)});
     if (s.ov_perf && !a.perf.empty()) { wchar_t b[48]; swprintf(b, 48, L"TAO %.1f%% CPU %.0f MB", a.perf.back().cpu, a.perf.back().ram_mb); parts.push_back({0, 0, b}); }
-    if (s.ov_input) { g_held = HeldKeys(); if (!g_held.empty()) parts.push_back({0, (wchar_t)0xE765, g_held}); }
     if (parts.empty()) { ShowWindow(g_ov, SW_HIDE); return; }
 
     // measure

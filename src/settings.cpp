@@ -63,7 +63,13 @@ std::vector<Bind> Binds(Settings& s) {
         {L"Overlay", L"enabled", 'b', &s.overlay}, {L"Overlay", L"position", 'i', &s.overlay_pos, 0, 3},
         {L"Overlay", L"scale", 'i', &s.overlay_scale, 50, 250}, {L"Overlay", L"opacity", 'i', &s.overlay_opacity, 20, 100},
         {L"Overlay", L"show_recording", 'b', &s.ov_rec}, {L"Overlay", L"show_time", 'b', &s.ov_time}, {L"Overlay", L"show_mic", 'b', &s.ov_mic},
-        {L"Overlay", L"show_fps", 'b', &s.ov_fps}, {L"Overlay", L"show_game", 'b', &s.ov_game}, {L"Overlay", L"show_performance", 'b', &s.ov_perf}, {L"Overlay", L"show_input", 'b', &s.ov_input},
+        {L"Overlay", L"show_fps", 'b', &s.ov_fps}, {L"Overlay", L"show_game", 'b', &s.ov_game}, {L"Overlay", L"show_performance", 'b', &s.ov_perf},
+        {L"InputOverlay", L"keys", 'b', &s.input.keys}, {L"InputOverlay", L"mouse", 'b', &s.input.mouse},
+        {L"InputOverlay", L"position", 'i', &s.input.pos, 0, 3}, {L"InputOverlay", L"scale", 'i', &s.input.scale, 50, 200},
+        {L"InputOverlay", L"background_opacity", 'i', &s.input.bg_op, 0, 100}, {L"InputOverlay", L"key_color", 's', &s.input.key},
+        {L"InputOverlay", L"pressed_color", 's', &s.input.press}, {L"InputOverlay", L"text_color", 's', &s.input.text},
+        {L"InputOverlay", L"background_color", 's', &s.input.bg},
+        {L"Discord", L"rich_presence", 'b', &s.discord_rpc}, {L"Discord", L"show_game", 'b', &s.discord_game}, {L"Discord", L"download_link", 's', &s.discord_url},
     };
 }
 

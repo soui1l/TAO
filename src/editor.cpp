@@ -22,17 +22,25 @@ std::wstring Lower(std::wstring s) { for (auto& c : s) c = towlower(c); return s
 // ------------------------------------------------------------ video reader: one source file -> BGRA frames
 // Hardware decoding through a D3D11 device manager; Windows' video processor converts to RGB32 (and scales when
 // asked). Frames are copied to CPU memory (preview upload / export upload), which keeps threading simple.
+// One decode device for every reader in the process (editor, clip preview, export): each own device cost tens of MB.
+// Kept for the life of the window process (which ends when the window closes).
+static void DecodeDevice(ComPtr<ID3D11Device>* dev, ComPtr<IMFDXGIDeviceManager>* mgr) {
+    static std::mutex m;
+    static ID3D11Device* d = nullptr;
+    static IMFDXGIDeviceManager* g = nullptr;
+    std::lock_guard<std::mutex> l(m);
+    if (!d && SUCCEEDED(CreateDeviceFor(WindowMonitor(), D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT, &d, nullptr))) {
+        ComPtr<ID3D10Multithread> mt; if (SUCCEEDED(d->QueryInterface(IID_PPV_ARGS(&mt)))) mt->SetMultithreadProtected(TRUE);
+        UINT tok; if (SUCCEEDED(MFCreateDXGIDeviceManager(&tok, &g))) g->ResetDevice(d, tok);
+    }
+    *dev = d; *mgr = g;
+}
+
 class VReader {
 public:
     bool Open(const std::wstring& path, int want_w) {
         path_ = path;
-        if (!dev_) {
-            CreateDeviceFor(WindowMonitor(), D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT, &dev_, nullptr);
-            if (dev_) {
-                ComPtr<ID3D10Multithread> mt; if (SUCCEEDED(dev_.As(&mt))) mt->SetMultithreadProtected(TRUE);
-                UINT tok; if (SUCCEEDED(MFCreateDXGIDeviceManager(&tok, &mgr_))) mgr_->ResetDevice(dev_.Get(), tok);
-            }
-        }
+        if (!dev_) DecodeDevice(&dev_, &mgr_);
         ComPtr<IMFAttributes> a; MFCreateAttributes(&a, 4);
         a->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
         a->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
