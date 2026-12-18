@@ -1,0 +1,611 @@
+// Recording, Audio and Settings pages. Changes apply immediately; the few that need the recorder restarted
+// (resolution, encoder, devices...) wait for the Apply bar so the replay buffer isn't thrown away by surprise.
+#include "pages.h"
+#include "../library.h"
+#include <shellapi.h>
+#include <algorithm>
+#include <cmath>
+
+namespace page {
+namespace {
+std::wstring Kbps(int k) { wchar_t b[32]; swprintf(b, 32, k >= 1000 ? L"%.1f Mbps" : L"%.0f kbps", k >= 1000 ? k / 1000.0 : (double)k); return b; }
+
+// Bitrate that looks good for a size/fps/codec: ~0.15 bits per pixel per frame for H.264 (1080p60 -> ~19 Mbps).
+int AutoKbps(int w, int h, int fps, const std::wstring& codec) {
+    double k = (double)w * h * fps * 0.15 / 1000 * (codec == L"hevc" ? 0.6 : codec == L"av1" ? 0.5 : 1.0);
+    return std::clamp((int)(k / 500 + 0.5) * 500, 2000, 150000);
+}
+
+struct Preset { const wchar_t* key; const wchar_t* name; int h, fps; double kbps_scale; const wchar_t* help; };
+const Preset kPresets[] = {
+    {L"performance", L"Performance", 720, 60, 0.85, L"720p 60 fps: lightest on older PCs, small files."},
+    {L"balanced", L"Balanced", 1080, 60, 0.65, L"1080p 60 fps at a moderate bitrate: good quality, modest files."},
+    {L"high", L"High quality", 1080, 60, 1.0, L"1080p 60 fps at a generous bitrate."},
+    {L"max", L"Maximum", 0, 60, 1.6, L"Your display's full resolution, 60 fps, very high bitrate (big files)."},
+    {L"custom", L"Custom", -1, -1, 0, L"Choose every value yourself below."},
+};
+
+
+// Rows are drawn in two passes so the card background sits under them: measure, then draw.
+// A row of n checkboxes (colw wide each) that wraps to the width the row gets.
+Rect GridRow(Ui& u, float x, float& y, float w, const std::wstring& label, const std::wstring& help, int n, float colw, float ctrl_w) {
+    float cw = w - ctrl_w - 40 < (help.empty() ? 110 : 200) ? std::min(ctrl_w, w - 40) : ctrl_w;   // same rule as Row()
+    int cols = std::max(1, (int)(cw / colw));
+    return Row(u, x, y, w, label, help, ctrl_w, (n + cols - 1) / cols * 36.f + 20);
+}
+Rect Cell(Rect r, int i, float colw) { int cols = std::max(1, (int)(r.w / colw)); return {r.x + (i % cols) * colw, r.y + (i / cols) * 36.f, colw - 6, 32}; }
+
+template <typename F> float CardBlock(Ui& u, float x, float y, float w, F rows) {
+    float h = 0;
+    { Rect clip{-10000, -10000, 1, 1}; u.PushClip(clip); float yy = y + 4; rows(yy, true); h = yy - y + 4; u.PopClip(); }
+    Card(u, {x, y, w, h});
+    float yy = y + 4; rows(yy, false);
+    return y + h + 22;
+}
+}  // namespace
+
+// =============================================================== Recording
+
+void Recording(Ctx& c) {
+    Ui& u = c.u; App& a = c.a; Settings& d = c.d;
+    BeginScroll(u, Ui::Id(L"rec-scroll"), c.r);
+    float x = c.r.x + 32, w = std::min(c.r.w - 64, 980.f), y = c.r.y + 28;
+    Header(u, {x, y, w, 64}, L"Recording", L"Instant replay, video quality and what TAO records.");
+    y += 80;
+
+    y = Section(u, x, y, w, L"Instant replay", L"TAO keeps the last moments in memory (never on disk) so a hotkey can save them.");
+    y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+        Rect r = Row(u, x, ry, w, L"Instant replay", L"Keep a rolling buffer while you play.", 60);
+        if (!dry) { bool v = d.replay; if (u.Toggle(Ui::Id(L"r-replay"), r, &v)) { d.replay = v; Commit(c); } }
+        Divider(u, x, ry, w);
+        for (int k = 0; k < 2; k++) {
+            int& val = k == 0 ? d.seconds : d.long_seconds;
+            r = Row(u, x, ry, w, k == 0 ? L"Short replay" : L"Long replay",
+                    (k == 0 ? L"Saved with " + a.s.Hotkey(L"save") : L"Saved with " + a.s.Hotkey(L"save_long")) + L". The buffer holds the longer of the two.", 300);
+            if (!dry) {   // 15 s to 3 min in 5 s steps; applied when the slider is let go (it restarts the buffer)
+                float v = (float)std::clamp(val, 15, 180);
+                if (u.Slider(Ui::Id(k == 0 ? L"r-len" : L"r-llen"), {r.x, r.y, r.w - 90, r.h}, &v, 15, 180, 5)) val = (int)v;
+                if (u.active == 0 && val != (k == 0 ? a.s.seconds : a.s.long_seconds)) Commit(c);
+                wchar_t t[32];
+                if (val < 60) swprintf(t, 32, L"%d s", val); else if (val % 60) swprintf(t, 32, L"%d min %d s", val / 60, val % 60); else swprintf(t, 32, L"%d min", val / 60);
+                u.Text({r.R() - 84, r.y, 84, r.h}, t, kSmallBold, u.th.text, kRight);
+            }
+            Divider(u, x, ry, w);
+        }
+        int longest = std::max(d.seconds, d.long_seconds);
+        double mb = (d.video_kbps + (d.system_audio + d.mic) * d.audio_kbps) / 8.0 * longest / 1000.0;
+        wchar_t est[160]; swprintf(est, 160, L"About %.0f MB of RAM for %d s at %ls. Nothing is written to disk until you save.", mb, longest, Kbps(d.video_kbps).c_str());
+        Row(u, x, ry, w, L"Memory used by the buffer", est, 10);
+    });
+
+    y = Section(u, x, y, w, L"What to record");
+    auto displays = ListDisplays();
+    y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+        // Game or Desktop is picked with the switch at the top right of the window.
+        Rect r = Row(u, x, ry, w, L"Display (Desktop mode)", L"Which screen Desktop mode records. Opted-in games are recorded straight from the game instead (Games page).", 300);
+        int sel = std::clamp(d.monitor - 1, 0, std::max(0, (int)displays.size() - 1));
+        if (!dry && u.Dropdown(Ui::Id(L"r-mon"), r, displays, &sel)) { d.monitor = sel + 1; Commit(c); }
+        Divider(u, x, ry, w);
+        r = Row(u, x, ry, w, L"Program (Game mode)", L"Game mode records only the detected game's window (even when covered). Enter an exe name to always record that program instead.", 300);
+        if (!dry) { std::wstring t = d.window; if (u.TextInput(Ui::Id(L"r-win"), r, &t, L"Detected game", true)) { d.window = t; Commit(c); } }
+        Divider(u, x, ry, w);
+        r = Row(u, x, ry, w, L"Record games automatically", L"Start a recording to a file whenever TAO detects a game, and stop when it closes.", 60);
+        if (!dry) { bool v = d.auto_record; if (u.Toggle(Ui::Id(L"r-auto"), r, &v)) { d.auto_record = v; Commit(c); } }
+    });
+
+    y = Section(u, x, y, w, L"Video quality", L"Hardware encoding on your graphics card: " + (a.video.encoder_name.empty() ? std::wstring(L"starts with the recorder") : a.video.encoder_name) + L".");
+    y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+        int pi = 4;
+        for (int i = 0; i < 5; i++) if (d.preset == kPresets[i].key) pi = i;
+        Rect r = Row(u, x, ry, w, L"Quality preset", kPresets[pi].help, 560);
+        std::vector<std::wstring> names; for (auto& p : kPresets) names.push_back(p.name);
+        if (!dry && u.Segmented(Ui::Id(L"r-preset"), r, names, &pi)) {
+            d.preset = kPresets[pi].key;
+            if (kPresets[pi].h >= 0) {
+                d.height = kPresets[pi].h; d.width = d.height ? d.height * 16 / 9 : 0; d.fps = kPresets[pi].fps;
+                int w2 = d.width ? d.width : 2560, h2 = d.height ? d.height : 1440;
+                d.video_kbps = std::clamp((int)(AutoKbps(w2, h2, d.fps, d.codec) * kPresets[pi].kbps_scale / 500) * 500, 2000, 150000);
+            }
+            Commit(c);
+        }
+        Divider(u, x, ry, w);
+        std::vector<std::wstring> res = {L"Native (display size)", L"720p (1280 x 720)", L"1080p (1920 x 1080)", L"1440p (2560 x 1440)", L"4K (3840 x 2160)", L"Custom"};
+        int heights[] = {0, 720, 1080, 1440, 2160};
+        int ri = 5;
+        for (int i = 0; i < 5; i++) if (d.height == heights[i] && (heights[i] == 0 ? d.width == 0 : d.width == heights[i] * 16 / 9)) ri = i;
+        r = Row(u, x, ry, w, L"Resolution", L"Clips are scaled on the graphics card; other shapes are letterboxed.", 300);
+        if (!dry) {
+            int sel = ri;
+            if (u.Dropdown(Ui::Id(L"r-res"), {r.x, r.y, sel == 5 ? 140.f : r.w, r.h}, res, &sel)) {
+                if (sel < 5) { d.height = heights[sel]; d.width = d.height ? d.height * 16 / 9 : 0; } else { d.width = 1600; d.height = 900; }
+                d.preset = L"custom"; Commit(c);
+            }
+            if (sel == 5) {
+                std::wstring tw = std::to_wstring(d.width), th = std::to_wstring(d.height);
+                if (u.TextInput(Ui::Id(L"r-rw"), {r.x + 150, r.y, 70, r.h}, &tw, L"width", true)) { d.width = std::clamp(_wtoi(tw.c_str()), 320, 7680) & ~1; d.preset = L"custom"; Commit(c); }
+                u.Text({r.x + 222, r.y, 14, r.h}, L"x", kBody, u.th.sub, kCenter);
+                if (u.TextInput(Ui::Id(L"r-rh"), {r.x + 238, r.y, 62, r.h}, &th, L"height", true)) { d.height = std::clamp(_wtoi(th.c_str()), 240, 4320) & ~1; d.preset = L"custom"; Commit(c); }
+            }
+        }
+        Divider(u, x, ry, w);
+        int fpss[] = {30, 60, 90, 120, 144, 165, 240};
+        int fi = 1; for (int i = 0; i < 7; i++) if (d.fps == fpss[i]) fi = i;
+        r = Row(u, x, ry, w, L"Frame rate", L"Higher frame rates need more bitrate for the same quality. 240 fps needs a GPU encoder that supports it.", 300);
+        if (!dry && u.Dropdown(Ui::Id(L"r-fps"), r, {L"30 fps", L"60 fps", L"90 fps", L"120 fps", L"144 fps", L"165 fps", L"240 fps"}, &fi)) { d.fps = fpss[fi]; d.preset = L"custom"; Commit(c); }
+        Divider(u, x, ry, w);
+        int ww = d.width ? d.width : 2560, hh = d.height ? d.height : 1440;
+        int auto_k = AutoKbps(ww, hh, d.fps, d.codec);
+        wchar_t bh[200]; swprintf(bh, 200, L"%ls. About %.0f MB per minute of video. Suggested for this size: %ls.", Kbps(d.video_kbps).c_str(), d.video_kbps * 60 / 8000.0, Kbps(auto_k).c_str());
+        r = Row(u, x, ry, w, L"Bitrate", bh, 300);
+        if (!dry) {
+            float v = (float)d.video_kbps;
+            if (u.Slider(Ui::Id(L"r-kbps"), {r.x, r.y, r.w - 70, r.h}, &v, 2000, 100000, 500)) { d.video_kbps = (int)v; d.preset = L"custom"; }
+            if (u.active == 0 && d.video_kbps != a.s.video_kbps) Commit(c);   // apply when the slider is released
+            if (u.Button(Ui::Id(L"r-kauto"), {r.R() - 62, r.y, 62, r.h}, L"Auto")) { d.video_kbps = auto_k; d.preset = L"custom"; Commit(c); }
+        }
+        Divider(u, x, ry, w);
+        r = Row(u, x, ry, w, L"Codec", L"H.264 plays everywhere. HEVC is the same quality at ~60% of the size. AV1 is smaller still but needs a recent GPU (NVIDIA RTX 40, AMD RX 7000, Intel Arc) and newer players.", 300);
+        int ci = d.codec == L"hevc" ? 1 : d.codec == L"av1" ? 2 : 0;
+        if (!dry && u.Segmented(Ui::Id(L"r-codec"), r, {L"H.264", L"HEVC", L"AV1"}, &ci)) { d.codec = ci == 1 ? L"hevc" : ci == 2 ? L"av1" : L"h264"; Commit(c); }
+        Divider(u, x, ry, w);
+        r = Row(u, x, ry, w, L"Encoder", L"Automatic uses the graphics card that drives the recorded display (NVIDIA NVENC, AMD AMF or Intel Quick Sync) and falls back to the CPU if it has none.", 300);
+        int ei = d.encoder == L"software" ? 1 : 0;
+        if (!dry && u.Segmented(Ui::Id(L"r-enc"), r, {L"Automatic (GPU)", L"CPU (software)"}, &ei)) { d.encoder = ei ? L"software" : L"auto"; Commit(c); }
+        Divider(u, x, ry, w);
+        r = Row(u, x, ry, w, L"Rate control", L"Constant keeps the bitrate steady (predictable memory use). Variable lets fast scenes use up to 1.5x for better quality.", 300);
+        int rc = d.rate == L"vbr" ? 1 : 0;
+        if (!dry && u.Segmented(Ui::Id(L"r-rc"), r, {L"Constant (CBR)", L"Variable (VBR)"}, &rc)) { d.rate = rc ? L"vbr" : L"cbr"; Commit(c); }
+        Divider(u, x, ry, w);
+        r = Row(u, x, ry, w, L"Keyframe interval", L"A saved clip starts on a keyframe, so it can begin up to this much earlier than asked. 1 second is best for clipping.", 300);
+        int ki = std::clamp(d.keyframe_sec, 1, 5) - 1;
+        if (!dry && u.Dropdown(Ui::Id(L"r-key"), r, {L"1 second", L"2 seconds", L"3 seconds", L"4 seconds", L"5 seconds"}, &ki)) { d.keyframe_sec = ki + 1; Commit(c); }
+        Divider(u, x, ry, w);
+        Row(u, x, ry, w, L"Color format", L"NV12 (4:2:0, BT.709): what every player, phone and website expects. HDR displays are recorded tone-mapped to SDR so clips look right everywhere.", 10);
+        Divider(u, x, ry, w);
+        Row(u, x, ry, w, L"Frame rate mode", L"Constant frame rate: exact audio sync and smooth editing. (Variable frame rate saves a little space but confuses editors.)", 10);
+    });
+
+    y = Section(u, x, y, w, L"Recording to a file", L"Start/stop with " + a.s.Hotkey(L"rec_start") + L" / " + a.s.Hotkey(L"rec_stop") + L". Uses the same encoder as instant replay: no extra load.");
+    y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+        Rect r = Row(u, x, ry, w, a.rec.Active() ? L"Recording: " + FormatDuration(a.rec.Seconds()) + L" (" + FormatBytes(a.rec.Bytes()) + L")" : L"Not recording",
+                     L"Recordings are crash-safe: if Windows or TAO stops suddenly, the file is recovered on the next start.", 300);
+        if (!dry) {
+            if (!a.rec.Active()) { if (u.Button(Ui::Id(L"r-start"), r, L"Start recording", icon::Record, true)) a.StartRecording(); }
+            else {
+                if (u.Button(Ui::Id(L"r-stop"), {r.x, r.y, 140, r.h}, L"Stop", icon::Stop, true)) a.StopRecording();
+                if (u.Button(Ui::Id(L"r-pause"), {r.x + 150, r.y, 150, r.h}, a.rec.Paused() ? L"Resume" : L"Pause", a.rec.Paused() ? icon::Play : icon::Pause))
+                    a.rec.Paused() ? a.ResumeRecording() : a.PauseRecording();
+            }
+        }
+        Divider(u, x, ry, w);
+        r = Row(u, x, ry, w, L"Clips folder", d.out_dir, 300);
+        if (!dry && u.Button(Ui::Id(L"r-dir"), r, L"Change folder", icon::Folder)) {
+            std::wstring p = PickFolder(nullptr, L"Where should TAO save clips?", d.out_dir);
+            if (!p.empty()) { d.out_dir = p; Commit(c); Library::Get().SetRoots(d.out_dir, d.shot_dir); }
+        }
+    });
+    EndScroll(u, Ui::Id(L"rec-scroll"), y + 60);
+}
+
+// =============================================================== Audio
+
+void Audio(Ctx& c) {
+    Ui& u = c.u; App& a = c.a; Settings& d = c.d;
+    static std::vector<std::pair<std::wstring, std::wstring>> outs, mics;
+    static int64_t listed = 0;
+    if (NowMs() - listed > 10000) { outs = ListAudioDevices(false); mics = ListAudioDevices(true); listed = NowMs(); }
+    if (a.engine_on) u.RequestFrame(60);  // live meters
+    BeginScroll(u, Ui::Id(L"aud-scroll"), c.r);
+    float x = c.r.x + 32, w = std::min(c.r.w - 64, 980.f), y = c.r.y + 28;
+    Header(u, {x, y, w, 64}, L"Audio", L"Each source is recorded as its own track, so the editor can change them separately.");
+    y += 80;
+
+    auto device_row = [&](float& ry, bool dry, bool capture, std::wstring& dev, const wchar_t* id) {
+        auto& list = capture ? mics : outs;
+        std::vector<std::wstring> names = {L"Windows default"};
+        int sel = 0;
+        for (size_t i = 0; i < list.size(); i++) { names.push_back(list[i].second); if (list[i].first == dev) sel = (int)i + 1; }
+        Rect r = Row(u, x, ry, w, capture ? L"Microphone" : L"Output device", capture ? L"Which microphone to record." : L"Record what plays on this device (speakers or headset).", 320);
+        if (!dry && u.Dropdown(Ui::Id(id), r, names, &sel)) { dev = sel == 0 ? L"" : list[sel - 1].first; Commit(c); }
+    };
+    auto volume_row = [&](float& ry, bool dry, const wchar_t* label, int& vol, AudioSource* src, const wchar_t* id) {
+        Rect r = Row(u, x, ry, w, label, L"", 420);
+        if (dry) return;
+        float v = (float)vol;
+        if (u.Slider(Ui::Id(id), {r.x, r.y, 200, r.h}, &v, 0, 200, 1)) { vol = (int)v; Commit(c); }
+        u.Text({r.x + 208, r.y, 50, r.h}, std::to_wstring(vol) + L"%", kSmallBold, u.th.text, kRight);
+        if (src) u.Meter({r.x + 270, r.y + 14, 150, 8}, a.engine_on ? src->level.load() : 0, a.engine_on ? src->peak.load() : 0);
+    };
+
+    y = Section(u, x, y, w, L"System audio", L"Track 1: everything you hear (game, voice chat, music).");
+    y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+        Rect r = Row(u, x, ry, w, L"Record system audio", L"", 60);
+        if (!dry) { bool v = d.system_audio; if (u.Toggle(Ui::Id(L"a-sys"), r, &v)) { d.system_audio = v; Commit(c); } }
+        Divider(u, x, ry, w);
+        device_row(ry, dry, false, d.out_device, L"a-out");
+        Divider(u, x, ry, w);
+        volume_row(ry, dry, L"Volume", d.system_vol, &a.sys, L"a-sysv");
+    });
+
+    y = Section(u, x, y, w, L"Microphone", L"Track 2. Mute: " + a.s.Hotkey(L"mic_toggle") + (a.s.Hotkey(L"ptt").empty() ? L"" : L"   Push-to-talk: " + a.s.Hotkey(L"ptt")));
+    y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+        Rect r = Row(u, x, ry, w, L"Record microphone", a.mic_muted ? L"Currently muted (" + a.s.Hotkey(L"mic_toggle") + L" to unmute)." : L"", 60);
+        if (!dry) { bool v = d.mic; if (u.Toggle(Ui::Id(L"a-mic"), r, &v)) { d.mic = v; Commit(c); } }
+        Divider(u, x, ry, w);
+        device_row(ry, dry, true, d.mic_device, L"a-micdev");
+        Divider(u, x, ry, w);
+        volume_row(ry, dry, L"Volume", d.mic_vol, &a.mic, L"a-micv");
+        Divider(u, x, ry, w);
+        r = Row(u, x, ry, w, L"Include in instant replay clips", L"Off: replay clips get game audio only (file recordings still include the mic).", 60);
+        if (!dry) { bool v = d.mic_in_replay; if (u.Toggle(Ui::Id(L"a-micrep"), r, &v)) { d.mic_in_replay = v; Commit(c); } }
+        Divider(u, x, ry, w);
+        r = Row(u, x, ry, w, L"Push-to-talk", L"The mic is silent unless you hold the push-to-talk key (set it in Settings > Hotkeys).", 60);
+        if (!dry) { bool v = d.ptt; if (u.Toggle(Ui::Id(L"a-ptt"), r, &v)) { d.ptt = v; Commit(c); } }
+        Divider(u, x, ry, w);
+        r = Row(u, x, ry, w, L"Noise gate", L"Silences the mic below a level (keyboard clicks, fans). Watch the meter while quiet and set the line just above it.", 320);
+        if (!dry) {
+            bool v = d.noise_gate; if (u.Toggle(Ui::Id(L"a-gate"), {r.x, r.y, 50, r.h}, &v)) { d.noise_gate = v; Commit(c); }
+            float g = (float)d.gate_db;
+            if (u.Slider(Ui::Id(L"a-gatedb"), {r.x + 60, r.y, 190, r.h}, &g, -80, -10, 1)) { d.gate_db = (int)g; Commit(c); }
+            u.Text({r.x + 256, r.y, 64, r.h}, std::to_wstring(d.gate_db) + L" dB", kSmallBold, u.th.text, kRight);
+        }
+        Divider(u, x, ry, w);
+        r = Row(u, x, ry, w, L"Noise suppression", L"Windows' voice processing removes steady background noise from the mic.", 60);
+        if (!dry) { bool v = d.noise_suppress; if (u.Toggle(Ui::Id(L"a-ns"), r, &v)) { d.noise_suppress = v; Commit(c); } }
+        Divider(u, x, ry, w);
+        r = Row(u, x, ry, w, L"Echo cancellation", L"Removes game/voice-chat sound that your mic picks up from speakers.", 60);
+        if (!dry) { bool v = d.echo_cancel; if (u.Toggle(Ui::Id(L"a-aec"), r, &v)) { d.echo_cancel = v; Commit(c); } }
+        if ((a.s.noise_suppress || a.s.echo_cancel) && a.engine_on && a.s.mic) {
+            std::wstring st = a.mic.Status();
+            if (!st.empty()) { Row(u, x, ry, w, L"Voice processing on this PC", st + L". The noise gate above always works.", 10); }
+        }
+        Divider(u, x, ry, w);
+        r = Row(u, x, ry, w, L"Listen to microphone", L"Hear your mic (after gate/volume) on your output device, to check how you sound.", 60);
+        if (!dry) { bool v = d.monitor_mic; if (u.Toggle(Ui::Id(L"a-mon"), r, &v)) { d.monitor_mic = v; Commit(c); } }
+    });
+
+    y = Section(u, x, y, w, L"Extra tracks", L"Separate tracks for the game and for Discord (Windows 10 2004 or newer).");
+    y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+        Rect r = Row(u, x, ry, w, L"Game audio track", L"Only the detected game's sound, as its own track.", 60);
+        if (!dry) { bool v = d.game_track; if (u.Toggle(Ui::Id(L"a-game"), r, &v)) { d.game_track = v; Commit(c); } }
+        Divider(u, x, ry, w);
+        volume_row(ry, dry, L"Game volume", d.game_vol, a.game_audio.get(), L"a-gamev");
+        if (a.game_audio) Row(u, x, ry, w, L"Game track", a.game_audio->Status() + (a.current_game.empty() ? L"" : L" (" + a.current_game + L")"), 10);
+        Divider(u, x, ry, w);
+        r = Row(u, x, ry, w, L"Discord audio track", L"Only Discord (your friends' voices), as its own track.", 60);
+        if (!dry) { bool v = d.discord_track; if (u.Toggle(Ui::Id(L"a-disc"), r, &v)) { d.discord_track = v; Commit(c); } }
+        Divider(u, x, ry, w);
+        volume_row(ry, dry, L"Discord volume", d.discord_vol, a.discord_audio.get(), L"a-discv");
+        if (a.discord_audio) Row(u, x, ry, w, L"Discord track", a.discord_audio->Status(), 10);
+    });
+
+    y = Section(u, x, y, w, L"Clip sound", L"Plays when a clip or screenshot is saved. It's never recorded into your clips.");
+    y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+        Rect r = Row(u, x, ry, w, L"Play a sound", L"", 60);
+        if (!dry) { bool v = d.clip_sound; if (u.Toggle(Ui::Id(L"a-csnd"), r, &v)) { d.clip_sound = v; Commit(c); } }
+        Divider(u, x, ry, w);
+        r = Row(u, x, ry, w, L"Volume", L"", 320);
+        if (!dry) {
+            float v = (float)d.clip_sound_vol;
+            if (u.Slider(Ui::Id(L"a-csvol"), {r.x, r.y, 200, r.h}, &v, 0, 100, 5)) d.clip_sound_vol = (int)v;
+            if (u.active == 0 && d.clip_sound_vol != a.s.clip_sound_vol) Commit(c);
+            u.Text({r.x + 206, r.y, 40, r.h}, std::to_wstring(d.clip_sound_vol) + L"%", kSmallBold, u.th.text, kRight);
+            if (u.Button(Ui::Id(L"a-cstest"), {r.R() - 66, r.y, 66, r.h}, L"Test")) { Settings t = d; t.clip_sound = true; PlayClipSound(t); }
+        }
+        Divider(u, x, ry, w);
+        std::wstring name = d.clip_sound_file.empty() ? L"TAO's sound" : d.clip_sound_file.substr(d.clip_sound_file.find_last_of(L'\\') + 1);
+        r = Row(u, x, ry, w, L"Sound", name + L". Your own: an MP3 (or WAV/M4A) up to 5 seconds.", 320);
+        if (!dry) {
+            if (u.Button(Ui::Id(L"a-cspick"), {r.x, r.y, 170, r.h}, L"Choose MP3...", icon::Music)) {
+                auto f = PickFiles(nullptr, false, L"Sounds", L"*.mp3;*.wav;*.m4a");
+                double secs = 0;
+                if (f.empty()) {}
+                else if (!CheckSoundFile(f[0], &secs)) u.Toast(L"Windows couldn't read that file", true);
+                else if (secs > 5.05) { wchar_t b[96]; swprintf(b, 96, L"That sound is %.1f s long. Pick one up to 5 seconds.", secs); u.Toast(b, true); }
+                else {   // keep a copy next to TAO.exe, so moving or deleting the original doesn't break it
+                    std::wstring ext = f[0].substr(f[0].find_last_of(L'.')), dst = ExeDir() + L"\\clip-sound" + ext;
+                    if (_wcsicmp(f[0].c_str(), dst.c_str()) == 0 || CopyFileW(f[0].c_str(), dst.c_str(), FALSE)) {
+                        d.clip_sound_file = dst; d.clip_sound = true; Commit(c); PlayClipSound(d);
+                    } else u.Toast(L"Couldn't copy that file", true);
+                }
+            }
+            if (!d.clip_sound_file.empty() && u.Button(Ui::Id(L"a-csdef"), {r.x + 180, r.y, 140, r.h}, L"Use TAO's")) { d.clip_sound_file.clear(); Commit(c); PlayClipSound(d); }
+        }
+    });
+
+    y = Section(u, x, y, w, L"Quality and sync");
+    y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+        Rect r = Row(u, x, ry, w, L"Audio bitrate", L"AAC. 160 kbps is transparent for game audio.", 300);
+        int bi = d.audio_kbps >= 192 ? 3 : d.audio_kbps >= 160 ? 2 : d.audio_kbps >= 128 ? 1 : 0;
+        static const int kAk[] = {96, 128, 160, 192};
+        if (!dry && u.Segmented(Ui::Id(L"a-kbps"), r, {L"96", L"128", L"160", L"192"}, &bi)) { d.audio_kbps = kAk[bi]; Commit(c); }
+        Divider(u, x, ry, w);
+        r = Row(u, x, ry, w, L"Sample rate", L"48 kHz matches video standards; 44.1 kHz matches music files.", 300);
+        int si = d.sample_rate == 44100 ? 0 : 1;
+        if (!dry && u.Segmented(Ui::Id(L"a-rate"), r, {L"44.1 kHz", L"48 kHz"}, &si)) { d.sample_rate = si ? 48000 : 44100; Commit(c); }
+        Divider(u, x, ry, w);
+        r = Row(u, x, ry, w, L"Audio sync", L"If voices are early or late compared to the picture, shift audio here (+ = later).", 320);
+        if (!dry) {
+            float v = (float)d.sync_ms;
+            if (u.Slider(Ui::Id(L"a-sync"), {r.x, r.y, 230, r.h}, &v, -500, 500, 10)) { d.sync_ms = (int)v; Commit(c); }
+            u.Text({r.x + 236, r.y, 84, r.h}, std::to_wstring(d.sync_ms) + L" ms", kSmallBold, u.th.text, kRight);
+        }
+    });
+    EndScroll(u, Ui::Id(L"aud-scroll"), y + 60);
+}
+
+// =============================================================== Settings
+
+static int g_tab = 0;
+void SettingsTab(int t) { g_tab = t; }
+
+// One tab per group: only the open tab's settings are on screen.
+void SettingsPage(Ctx& pc) {
+    Ui& u = pc.u; App& a = pc.a; Settings& d = pc.d;
+    static const struct { const wchar_t* name; wchar_t glyph; } kTabs[kSettingsTabs] = {
+        {L"Recording", icon::Record}, {L"Audio", icon::Audio}, {L"General", icon::Settings}, {L"Hotkeys", icon::Keyboard},
+        {L"Clips & storage", icon::Folder}, {L"Overlay", icon::Monitor}, {L"Privacy", icon::Lock}, {L"Appearance", icon::Color},
+        {L"Backup", icon::Download}, {L"About", icon::Info}};
+    const float list_w = 212;
+    u.Text({pc.r.x + 24, pc.r.y + 28, list_w - 24, 36}, L"Settings", kTitle, u.th.text);
+    for (int i = 0; i < kSettingsTabs; i++) {
+        Rect r{pc.r.x + 14, pc.r.y + 84 + i * 42.f, list_w - 18, 38};
+        bool on = g_tab == i, hv = u.Hover(r);
+        if (hv) u.hand = true;
+        float t = u.Anim(Ui::Id(kTabs[i].name, 91), on ? 1.f : hv ? 0.5f : 0.f);
+        if (t > 0) u.Fill(r, Alpha(on ? u.th.accent : u.th.hover, on ? 0.16f + 0.06f * t : t), 11);
+        Color tc = on ? u.th.text : Mix(u.th.sub, u.th.text, t * 0.6f);
+        u.Icon({r.x + 8, r.y, 26, r.h}, kTabs[i].glyph, tc, kIconSmall);
+        u.Text({r.x + 40, r.y, r.w - 44, r.h}, kTabs[i].name, on ? kBodyBold : kBody, tc);
+        if (hv && u.pressed && !on) { g_tab = i; u.focus = 0; }
+    }
+    u.Line(pc.r.x + list_w + 8, pc.r.y + 24, pc.r.x + list_w + 8, pc.r.B() - 24, Alpha(u.th.line, 0.6f));
+    Ctx c{u, a, {pc.r.x + list_w + 10, pc.r.y, pc.r.w - list_w - 10, pc.r.h}, d};
+    if (g_tab == 0) { Recording(c); return; }
+    if (g_tab == 1) { Audio(c); return; }
+    uint64_t sid = Ui::Id(L"set-scroll", g_tab);
+    BeginScroll(u, sid, c.r);
+    float x = c.r.x + 32, w = std::min(c.r.w - 64, 980.f), y = c.r.y + 28;
+    auto Top = [&](const std::wstring& title, const std::wstring& sub) { Header(u, {x, y, w, 64}, title, sub); return y + 80; };
+
+    if (g_tab == 2) {
+        y = Top(L"General", L"Startup, the tray and notifications.");
+        y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+            struct T { const wchar_t* label; const wchar_t* help; bool* v; } ts[] = {
+                {L"Launch on Windows startup", L"TAO starts in the tray when you sign in.", &d.start_with_windows},
+                {L"Start minimized to the tray", L"Don't open this window when TAO starts.", &d.start_minimized},
+                {L"Closing the window keeps TAO running", L"TAO stays in the tray and keeps recording. Off: closing the window exits TAO.", &d.close_to_tray},
+                {L"Notifications", L"Show a notification when a clip, recording or screenshot is saved.", &d.notify}};
+            for (auto& t : ts) {
+                Rect r = Row(u, x, ry, w, t.label, t.help, 60);
+                if (!dry) { bool v = *t.v; if (u.Toggle(Ui::Id(t.label), r, &v)) { *t.v = v; Commit(c); } }
+                Divider(u, x, ry, w);
+            }
+        });
+    }
+
+    if (g_tab == 3) {
+        y = Top(L"Hotkeys", L"Click a key to change it, then press the new combination (Esc cancels, Backspace turns it off). Mouse buttons 4/5 work too.");
+        y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+            for (auto& act : Actions()) {
+                std::wstring key = act.key, cur;
+                for (auto& h : d.hotkeys) if (h.first == key) cur = h.second;
+                std::wstring st = a.hotkeys.status.count(key) ? a.hotkeys.status[key] : L"";
+                Rect r = Row(u, x, ry, w, act.name, st == L"off" || st.empty() ? L"" : st, 330, 52);
+                if (!dry) {
+                    bool cap = KeyCaptureActive(key);
+                    std::wstring label = cap ? L"Press keys..." : cur.empty() ? L"Not set" : cur;
+                    if (u.Button(Ui::Id(key.c_str(), 31), {r.x, r.y, 220, r.h}, label, icon::Keyboard, cap)) BeginKeyCapture(key);
+                    if (!st.empty() && st != L"off") u.Icon({r.x - 30, r.y, 26, r.h}, icon::Warning, u.th.warn, kIconSmall);
+                    std::wstring combo;
+                    if (TakeCapturedKey(key, &combo)) {
+                        for (auto& h : d.hotkeys) if (h.first == key) h.second = combo;
+                        Commit(c);
+                        a.HotkeysResume();
+                    }
+                    if (u.Button(Ui::Id(key.c_str(), 32), {r.x + 230, r.y, 100, r.h}, L"Default")) {
+                        for (auto& h : d.hotkeys) if (h.first == key) h.second = act.def;
+                        Commit(c);
+                    }
+                }
+                Divider(u, x, ry, w);
+            }
+        });
+    }
+
+    if (g_tab == 4) {
+        y = Top(L"Clips & storage", L"Where clips and screenshots go, and automatic cleanup.");
+        y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+            Rect r = Row(u, x, ry, w, L"Clips folder", d.out_dir, 200);
+            if (!dry && u.Button(Ui::Id(L"s-clipdir"), r, L"Change", icon::Folder)) {
+                std::wstring p = PickFolder(nullptr, L"Clips folder", d.out_dir);
+                if (!p.empty()) { d.out_dir = p; Commit(c); Library::Get().SetRoots(d.out_dir, d.shot_dir); }
+            }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Screenshots folder", d.shot_dir, 200);
+            if (!dry && u.Button(Ui::Id(L"s-shotdir"), r, L"Change", icon::Folder)) {
+                std::wstring p = PickFolder(nullptr, L"Screenshots folder", d.shot_dir);
+                if (!p.empty()) { d.shot_dir = p; Commit(c); Library::Get().SetRoots(d.out_dir, d.shot_dir); }
+            }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Screenshot format", L"PNG is lossless (bigger). JPEG is smaller and fine for sharing.", 200);
+            int fi = d.shot_format == L"jpg" ? 1 : 0;
+            if (!dry && u.Segmented(Ui::Id(L"s-shotfmt"), r, {L"PNG", L"JPEG"}, &fi)) { d.shot_format = fi ? L"jpg" : L"png"; Commit(c); }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Copy screenshots to the clipboard", L"Paste straight into Discord or a chat after pressing " + a.s.Hotkey(L"screenshot") + L".", 60);
+            if (!dry) { bool v = d.shot_clipboard; if (u.Toggle(Ui::Id(L"s-shotclip"), r, &v)) { d.shot_clipboard = v; Commit(c); } }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Delete clips older than", L"Automatic cleanup in TAO's folders (never imported files). Deleted permanently.", 200);
+            int days[] = {0, 7, 14, 30, 60, 90, 180, 365};
+            int di = 0; for (int i = 0; i < 8; i++) if (d.cleanup_days == days[i]) di = i;
+            if (!dry && u.Dropdown(Ui::Id(L"s-days"), r, {L"Never", L"1 week", L"2 weeks", L"1 month", L"2 months", L"3 months", L"6 months", L"1 year"}, &di)) { d.cleanup_days = days[di]; Commit(c); }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Maximum storage for clips", L"When TAO's clips go over this, the oldest are deleted permanently.", 200);
+            int gbs[] = {0, 10, 25, 50, 100, 250, 500};
+            int gi = 0; for (int i = 0; i < 7; i++) if (d.cleanup_gb == gbs[i]) gi = i;
+            if (!dry && u.Dropdown(Ui::Id(L"s-gb"), r, {L"No limit", L"10 GB", L"25 GB", L"50 GB", L"100 GB", L"250 GB", L"500 GB"}, &gi)) { d.cleanup_gb = gbs[gi]; Commit(c); }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Never auto-delete favorites", L"Starred clips are kept by both rules above.", 60);
+            if (!dry) { bool v = d.cleanup_keep_fav; if (u.Toggle(Ui::Id(L"s-keepfav"), r, &v)) { d.cleanup_keep_fav = v; Commit(c); } }
+        });
+    }
+
+    if (g_tab == 5) {
+        y = Top(L"Overlay", L"A small status bar over your game. It's never captured in clips. Toggle with " + a.s.Hotkey(L"overlay") + L".");
+        y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+            Rect r = Row(u, x, ry, w, L"Popup when a clip is saved", L"The TAO logo and the game's name, top centre of the screen for 2 seconds. Never in your clips.", 60);
+            if (!dry) { bool v = d.clip_popup; if (u.Toggle(Ui::Id(L"o-pop"), r, &v)) { d.clip_popup = v; Commit(c); } }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Show overlay", L"Works over windowed and borderless games (exclusive fullscreen games hide it).", 60);
+            if (!dry) { bool v = d.overlay; if (u.Toggle(Ui::Id(L"o-on"), r, &v)) { d.overlay = v; a.overlay_visible = true; Commit(c); } }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Position", L"Corner of the recorded display.", 300);
+            if (!dry && u.Dropdown(Ui::Id(L"o-pos"), r, {L"Top left", L"Top right", L"Bottom left", L"Bottom right"}, &d.overlay_pos)) Commit(c);
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Size", L"", 300);
+            if (!dry) { float v = (float)d.overlay_scale; if (u.Slider(Ui::Id(L"o-size"), {r.x, r.y, 240, r.h}, &v, 50, 250, 5)) { d.overlay_scale = (int)v; Commit(c); }
+                        u.Text({r.x + 246, r.y, 54, r.h}, std::to_wstring(d.overlay_scale) + L"%", kSmallBold, u.th.text, kRight); }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Opacity", L"", 300);
+            if (!dry) { float v = (float)d.overlay_opacity; if (u.Slider(Ui::Id(L"o-op"), {r.x, r.y, 240, r.h}, &v, 20, 100, 5)) { d.overlay_opacity = (int)v; Commit(c); }
+                        u.Text({r.x + 246, r.y, 54, r.h}, std::to_wstring(d.overlay_opacity) + L"%", kSmallBold, u.th.text, kRight); }
+            Divider(u, x, ry, w);
+            r = GridRow(u, x, ry, w, L"Show", L"Keyboard & mouse shows the keys and mouse buttons you're holding.", 7, 186, 558);
+            if (!dry) {
+                struct Ck { const wchar_t* n; bool* v; } cks[] = {{L"Recording status", &d.ov_rec}, {L"Recording time", &d.ov_time}, {L"Microphone", &d.ov_mic},
+                                                               {L"FPS", &d.ov_fps}, {L"Game name", &d.ov_game}, {L"TAO CPU/RAM", &d.ov_perf},
+                                                               {L"Keyboard & mouse", &d.ov_input}};
+                for (int i = 0; i < 7; i++) if (u.Checkbox(Ui::Id(cks[i].n, 41), Cell(r, i, 186), cks[i].v, cks[i].n)) Commit(c);
+            }
+        });
+    }
+
+    if (g_tab == 6) {
+        y = Top(L"Privacy", L"TAO never uploads anything and has no account or telemetry. Everything stays on this PC.");
+        y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+            Rect r = Row(u, x, ry, w, L"Pause when I'm away", L"Stop recording after this long without keyboard/mouse input (not while a game runs).", 200);
+            int mins[] = {0, 5, 10, 15, 30, 60};
+            int mi = 0; for (int i = 0; i < 6; i++) if (d.inactive_min == mins[i]) mi = i;
+            if (!dry && u.Dropdown(Ui::Id(L"p-idle"), r, {L"Never", L"5 minutes", L"10 minutes", L"15 minutes", L"30 minutes", L"1 hour"}, &mi)) { d.inactive_min = mins[mi]; Commit(c); }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Pause while these apps are in front", L"Exe names, comma separated (e.g. a password manager, banking app, private chat). Nothing is recorded while one of them is the active window.", 360);
+            if (!dry) { std::wstring t = d.privacy_apps; if (u.TextInput(Ui::Id(L"p-apps"), r, &t, L"KeePass.exe, Signal.exe", true)) { d.privacy_apps = t; Commit(c); } }
+            Divider(u, x, ry, w);
+            Row(u, x, ry, w, L"Desktop notifications", L"Windows' notifications appear on the display, so screen capture records them. Game capture (Games page) records only the game itself; or turn on Windows' Do not disturb while gaming.", 10);
+        });
+    }
+
+    if (g_tab == 7) {
+        y = Top(L"Appearance", L"Colors and navigation.");
+        y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+            Rect r = Row(u, x, ry, w, L"Accent color", L"", 330);
+            if (!dry) {
+                const wchar_t* cols[] = {L"7C6CF6", L"2EC5F0", L"3FD08A", L"F5B53D", L"F0566A", L"E86DD8", L"5B8CFF", L"A0A6B8"};
+                for (int i = 0; i < 8; i++) {
+                    Rect sw{r.x + i * 41, r.y + 2, 32, 32};
+                    uint32_t v = wcstoul(cols[i], nullptr, 16);
+                    bool hv = u.Hover(sw); if (hv) u.hand = true;
+                    u.Circle(sw.x + 16, sw.y + 16, hv ? 15 : 13, Hex(v));
+                    if (d.accent == cols[i]) u.Circle(sw.x + 16, sw.y + 16, 16, Hex(0xFFFFFF), false, 2);
+                    if (hv && u.pressed) { d.accent = cols[i]; Commit(c); }
+                }
+            }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Home banner", d.home_banner.empty() ? L"A picture of your choice at the top of Home, instead of the status cards." : d.home_banner.substr(d.home_banner.find_last_of(L'\\') + 1), 300);
+            if (!dry) {
+                if (u.Button(Ui::Id(L"s-banner"), {r.x, r.y, 170, r.h}, L"Choose picture...", icon::Image)) {
+                    auto f = PickFiles(nullptr, false, L"Pictures", L"*.png;*.jpg;*.jpeg");
+                    if (!f.empty()) {   // keep a copy next to TAO.exe so moving the original doesn't break it
+                        std::wstring dst = ExeDir() + L"\\banner" + f[0].substr(f[0].find_last_of(L'.'));
+                        if (_wcsicmp(f[0].c_str(), dst.c_str()) == 0 || CopyFileW(f[0].c_str(), dst.c_str(), FALSE)) { d.home_banner = dst; Commit(c); }
+                        else u.Toast(L"Couldn't copy that picture", true);
+                    }
+                }
+                if (!d.home_banner.empty() && u.Button(Ui::Id(L"s-banner-x"), {r.x + 180, r.y, 120, r.h}, L"Remove")) { d.home_banner.clear(); Commit(c); }
+            }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Top bar", L"", 340);
+            if (!dry && u.Segmented(Ui::Id(L"s-top"), r, {L"Pill", L"Cat", L"Full bar"}, &d.top_style)) Commit(c);
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Cat on the clips", L"On Home's recent clips.", 340);
+            if (!dry && u.Segmented(Ui::Id(L"s-hcat"), r, {L"Off", L"On the card", L"Peeking"}, &d.home_cat)) Commit(c);
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Background", L"", 300);
+            int bg = d.bg_gradient ? 1 : 0;
+            if (!dry && u.Segmented(Ui::Id(L"s-bg"), r, {L"Solid black", L"Gradient"}, &bg)) { d.bg_gradient = bg == 1; Commit(c); }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Show page names on hover", L"The icon sidebar slides open with the page names while the mouse is over it.", 60);
+            if (!dry) { bool v = d.sidebar_hover; if (u.Toggle(Ui::Id(L"s-sbhover"), r, &v)) { d.sidebar_hover = v; Commit(c); } }
+            Divider(u, x, ry, w);
+            r = GridRow(u, x, ry, w, L"Sidebar", L"Hide pages you don't use.", kPageCount - 2, 140, 560);
+            if (!dry) {
+                for (int i = 1, n = 0; i < kPageCount; i++) {
+                    if (i == kSettings) continue;   // always reachable: every setting lives there
+                    std::wstring k = std::wstring(L"nav:") + Nav()[i].key;
+                    bool on = d.hidden_nav.find(k) == std::wstring::npos;
+                    if (u.Checkbox(Ui::Id(k.c_str()), Cell(r, n++, 140), &on, Nav()[i].name)) {
+                        if (on) { size_t p = d.hidden_nav.find(k); d.hidden_nav.erase(p, k.size() + 1); } else d.hidden_nav += k + L",";
+                        Commit(c);
+                    }
+                }
+            }
+            Divider(u, x, ry, w);
+            r = GridRow(u, x, ry, w, L"Home widgets", L"", 2, 140, 560);
+            if (!dry) {
+                struct Wd { const wchar_t* k; const wchar_t* n; } ws[] = {{L"status", L"Status cards"}, {L"recent", L"Recent clips"}};
+                for (int i = 0; i < 2; i++) {
+                    std::wstring k = std::wstring(L"w:") + ws[i].k;
+                    bool on = d.hidden_nav.find(k) == std::wstring::npos;
+                    if (u.Checkbox(Ui::Id(k.c_str()), Cell(r, i, 140), &on, ws[i].n)) {
+                        if (on) { size_t p = d.hidden_nav.find(k); d.hidden_nav.erase(p, k.size() + 1); } else d.hidden_nav += k + L",";
+                        Commit(c);
+                    }
+                }
+            }
+        });
+    }
+
+    if (g_tab == 8) {
+        y = Top(L"Backup and restore", L"Settings live in tao.ini next to TAO.exe: copy the folder and TAO is portable.");
+        y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+            Rect r = Row(u, x, ry, w, L"Back up settings", L"Save a copy of all settings, hotkeys and game profiles.", 200);
+            if (!dry && u.Button(Ui::Id(L"b-exp"), r, L"Export...", icon::Export)) {
+                std::wstring p = PickSaveFile(nullptr, L"TAO settings.ini", L"Settings file", L"*.ini");
+                if (!p.empty()) u.Toast(CopyFileW(a.ini.c_str(), p.c_str(), FALSE) ? L"Settings exported" : L"Could not write that file", false);
+            }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Restore settings", L"Load a backup. Your current settings are replaced.", 200);
+            if (!dry && u.Button(Ui::Id(L"b-imp"), r, L"Import...", icon::Download)) {
+                auto f = PickFiles(nullptr, false, L"Settings file", L"*.ini");
+                if (!f.empty()) {
+                    Settings s = LoadSettings(f[0]);
+                    c.d = s; a.Apply(s); u.Toast(L"Settings restored");
+                }
+            }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Reset to defaults", L"Every setting back to how TAO ships (clips are not touched).", 200);
+            if (!dry && u.Button(Ui::Id(L"b-reset"), r, L"Reset...")) {
+                u.ShowModal({L"Reset all settings?", L"Hotkeys, quality, audio and game profiles go back to the defaults. Your clips stay where they are.", L"Reset", L"Cancel", true,
+                             [&a] { std::wstring tmp = a.ini + L".reset"; DeleteFileW(tmp.c_str()); Settings s = LoadSettings(tmp); DeleteFileW(tmp.c_str());
+                                    s.out_dir = a.s.out_dir; s.shot_dir = a.s.shot_dir; a.Apply(s); }});
+            }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Open settings file", a.ini, 200);
+            if (!dry && u.Button(Ui::Id(L"b-open"), r, L"Open in Notepad")) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + a.ini + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+        });
+    }
+
+    if (g_tab == 9) {
+        y = Top(L"About TAO", L"");
+        y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+            Row(u, x, ry, w, L"TAO 1.0", L"Lightweight game recording and clipping. C++ / Direct3D / Media Foundation, no Electron, no browser, no account.", 10);
+            Divider(u, x, ry, w);
+            Rect r = Row(u, x, ry, w, L"Log file", L"tao.log next to TAO.exe: useful if something goes wrong.", 200);
+            if (!dry && u.Button(Ui::Id(L"ab-log"), r, L"Open log")) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + ExeDir() + L"\\tao.log\"").c_str(), nullptr, SW_SHOWNORMAL);
+            Divider(u, x, ry, w);
+            Row(u, x, ry, w, L"Updates", L"TAO doesn't check the internet by itself (no background connections). Download new versions yourself and replace TAO.exe; settings and clips are kept.", 10);
+        });
+    }
+    EndScroll(u, sid, y + 60);
+}
+}  // namespace page

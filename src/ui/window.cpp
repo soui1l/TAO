@@ -1,0 +1,843 @@
+// The TAO window: sidebar navigation + pages. Created on demand; closing it releases every UI resource while the
+// recorder keeps running in the tray.
+#include "pages.h"
+#include "cats.h"
+#include "../library.h"
+#include <dwmapi.h>
+#include <shellscalingapi.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <windowsx.h>
+#include <psapi.h>
+#include <algorithm>
+#include <cmath>
+
+using namespace ui;
+
+namespace {
+HWND g_wnd = nullptr;
+Ui g_ui;
+page::Page g_page = page::kHome;
+Settings g_draft;
+bool g_pending = false;            // the draft has changes that need a recorder restart
+std::wstring g_capture, g_captured;
+bool g_captured_ready = false, g_told_tray = false, g_ole = false;
+std::map<uint64_t, std::pair<float, float>> g_scroll;   // id -> (offset, content height)
+std::map<std::wstring, ComPtr<ID2D1Bitmap1>> g_thumbs;
+std::map<std::wstring, int64_t> g_thumb_miss;
+const float kSideFull = 216, kSideRail = 68;
+ComPtr<ID2D1Bitmap1> g_logo;
+bool g_quick = false;   // the recorder panel under the status pill is open
+std::vector<Rect> g_top_controls;   // clickable things in the top strip (the rest of it drags the window)
+int64_t g_opened_ms = 0;            // when the window opened (startup screen)
+const float kTopH = 48;
+
+const page::NavItem kNav[page::kPageCount] = {
+    {page::kHome, L"Home", icon::Home, L"home"},           {page::kClips, L"Clips", icon::Video, L"clips"},
+    {page::kEditor, L"Editor", icon::Edit, L"editor"},     {page::kGames, L"Games", icon::Game, L"games"},
+    {page::kSettings, L"Settings", icon::Settings, L"settings"},  {page::kPerf, L"Performance", icon::Perf, L"performance"},
+};
+
+uint32_t ParseHex(const std::wstring& s, uint32_t def) {
+    if (s.size() != 6) return def;
+    wchar_t* e; unsigned long v = wcstoul(s.c_str(), &e, 16);
+    return *e ? def : (uint32_t)v;
+}
+
+void Render();
+
+LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    Ui& u = g_ui;
+    auto dip = [&](LPARAM lp, float* x, float* y) { float s = 96.f / std::max(1.f, u.Dpi()); *x = GET_X_LPARAM(lp) * s; *y = GET_Y_LPARAM(lp) * s; };
+    // hotkey capture: the next combo pressed becomes the binding
+    if (!g_capture.empty()) {
+        UINT vk = 0;
+        if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) vk = (UINT)w;
+        else if (m == WM_XBUTTONDOWN) vk = GET_XBUTTON_WPARAM(w) == XBUTTON1 ? VK_XBUTTON1 : VK_XBUTTON2;
+        else if (m == WM_MBUTTONDOWN) vk = VK_MBUTTON;
+        if (vk && vk != VK_CONTROL && vk != VK_SHIFT && vk != VK_MENU && vk != VK_LWIN && vk != VK_RWIN && vk != VK_LCONTROL && vk != VK_RCONTROL) {
+            UINT mods = 0;
+            if (GetKeyState(VK_CONTROL) & 0x8000) mods |= MOD_CONTROL;
+            if (GetKeyState(VK_MENU) & 0x8000) mods |= MOD_ALT;
+            if (GetKeyState(VK_SHIFT) & 0x8000) mods |= MOD_SHIFT;
+            if ((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) mods |= MOD_WIN;
+            if (vk == VK_ESCAPE) { g_capture.clear(); TheApp().HotkeysResume(); }
+            else {
+                g_captured = (vk == VK_BACK || vk == VK_DELETE) ? L"" : Hotkeys::Format(mods, vk);
+                g_captured_ready = true;
+            }
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
+    }
+    switch (m) {
+    case WM_MOUSEMOVE: {
+        dip(l, &u.mx, &u.my);
+        TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0}; TrackMouseEvent(&t);
+        InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    }
+    case WM_MOUSELEAVE: if (!u.down) { u.mx = u.my = -1; InvalidateRect(h, nullptr, FALSE); } return 0;
+    case WM_LBUTTONDOWN: dip(l, &u.mx, &u.my); u.down = u.pressed = true; SetCapture(h); InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_LBUTTONDBLCLK: dip(l, &u.mx, &u.my); u.down = u.pressed = u.dbl = true; SetCapture(h); InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_LBUTTONUP: dip(l, &u.mx, &u.my); u.down = false; u.released = true; ReleaseCapture(); InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_RBUTTONUP: dip(l, &u.mx, &u.my); u.rpressed = true; InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_MOUSEWHEEL: u.wheel += GET_WHEEL_DELTA_WPARAM(w) / 120.f; InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_KEYDOWN: case WM_SYSKEYDOWN:
+        u.keys.push_back((UINT)w);
+        u.ctrl = GetKeyState(VK_CONTROL) & 0x8000; u.shift = GetKeyState(VK_SHIFT) & 0x8000;
+        InvalidateRect(h, nullptr, FALSE);
+        if (m == WM_SYSKEYDOWN && w != VK_F4) return 0;
+        break;
+    case WM_KEYUP: u.ctrl = GetKeyState(VK_CONTROL) & 0x8000; u.shift = GetKeyState(VK_SHIFT) & 0x8000; return 0;
+    case WM_CHAR: if (w >= 32) { u.chars.push_back((wchar_t)w); InvalidateRect(h, nullptr, FALSE); } return 0;
+    case WM_SETCURSOR: if (LOWORD(l) == HTCLIENT) { SetCursor(LoadCursorW(nullptr, u.hand ? IDC_HAND : IDC_ARROW)); return TRUE; } break;
+    case WM_SIZE: u.Resize(); InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_DPICHANGED: {
+        RECT* r = (RECT*)l;
+        SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        u.Resize();
+        return 0;
+    }
+    case WM_NCCALCSIZE:   // no Windows title bar: the client area is the whole window (TAO draws its own buttons)
+        if (w) {
+            if (IsZoomed(h)) {   // maximized windows hang over the screen edge by the frame width
+                UINT dpi = GetDpiForWindow(h);
+                int f = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                RECT& r = ((NCCALCSIZE_PARAMS*)l)->rgrc[0]; r.left += f; r.top += f; r.right -= f; r.bottom -= f;
+            }
+            return 0;
+        }
+        break;
+    case WM_NCHITTEST: {
+        POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        ScreenToClient(h, &pt);
+        RECT rc; GetClientRect(h, &rc);
+        float s = GetDpiForWindow(h) / 96.f;
+        if (!IsZoomed(h)) {
+            int b = (int)(6 * s);
+            bool L = pt.x < b, R = pt.x >= rc.right - b, T = pt.y < b, B = pt.y >= rc.bottom - b;
+            if (T && L) return HTTOPLEFT; if (T && R) return HTTOPRIGHT; if (B && L) return HTBOTTOMLEFT; if (B && R) return HTBOTTOMRIGHT;
+            if (L) return HTLEFT; if (R) return HTRIGHT; if (T) return HTTOP; if (B) return HTBOTTOM;
+        }
+        float x = pt.x / s, y = pt.y / s;
+        if (y < kTopH && x > kSideRail && !g_quick && !page::PreviewIsOpen()) {
+            for (auto& r : g_top_controls) if (r.Has(x, y)) return HTCLIENT;
+            return HTCAPTION;   // empty top strip: drag the window (double-click maximizes)
+        }
+        return HTCLIENT;
+    }
+    case WM_GETMINMAXINFO: {
+        float s = GetDpiForWindow(h) / 96.f;
+        ((MINMAXINFO*)l)->ptMinTrackSize = {(LONG)(980 * s), (LONG)(640 * s)};
+        return 0;
+    }
+    case WM_PAINT: { PAINTSTRUCT ps; BeginPaint(h, &ps); EndPaint(h, &ps); Render(); return 0; }
+    case WM_ERASEBKGND: return 1;
+    case WM_TIMER: if (w == 1) { KillTimer(h, 1); InvalidateRect(h, nullptr, FALSE); } return 0;
+    case WM_DROPFILES: {  // drop videos/screenshots onto the window: import them into the library (by reference)
+        HDROP d = (HDROP)w;
+        std::vector<std::wstring> files;
+        UINT n = DragQueryFileW(d, 0xFFFFFFFF, nullptr, 0);
+        for (UINT i = 0; i < n; i++) { wchar_t p[MAX_PATH * 2]; if (DragQueryFileW(d, i, p, MAX_PATH * 2)) files.push_back(p); }
+        DragFinish(d);
+        int added = Library::Get().Import(files);
+        u.Toast(added ? std::to_wstring(added) + L" file(s) added to the library" : L"Nothing new to add (MP4, MOV, PNG or JPG files)", added == 0);
+        InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    }
+    case WM_CLOSE:
+        if (TheApp().s.close_to_tray) {
+            DestroyWindow(h);   // first, so the note below goes to the tray instead of the closing window
+            if (!g_told_tray) { g_told_tray = true; TheApp().Notify(L"TAO is still recording", L"It keeps running in the tray. Right-click the tray icon to exit."); }
+        } else if (TheApp().remote) { LinkSend(false, kCmdExit, L""); DestroyWindow(h); }   // exits TAO (the recorder too)
+        else DestroyWindow(TheApp().hwnd);
+        return 0;
+    case WM_DESTROY:
+        page::EditorRelease();
+        page::ClipsRelease();
+        page::GamesRelease();
+        page::PerfRelease();
+        page::DropBitmaps();
+        u.Shutdown();
+        g_wnd = nullptr;
+        g_scroll.clear();
+        SetProcessWorkingSetSizeEx(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1, 0);  // hand the window's memory back to Windows
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+
+ID2D1Bitmap* Logo(Ui& u) { if (!g_logo) g_logo = u.LoadBitmapRes(3); return g_logo.Get(); }
+
+// Icon rail; with "open on hover" it widens to kSideFull over the page and shows the page names.
+void DrawSidebar(Ui& u, App& a, float w) {
+    Rect side{0, 0, w, u.Height()};
+    if (w > kSideRail + 1) u.Fill({w, 0, 14, u.Height()}, Hex(0, 0.35f));   // opened over the page: soft edge shadow
+    u.Fill(side, u.th.side);
+    u.Line(w - 0.5f, 0, w - 0.5f, u.Height(), u.th.line);
+    float label = std::clamp((w - kSideRail) / (kSideFull - kSideRail) * 1.6f - 0.6f, 0.f, 1.f);
+    u.PushClip(side);
+    if (ID2D1Bitmap* logo = Logo(u)) u.Image({(kSideRail - 34) / 2, 16, 34, 34}, logo, 1, true, 9);
+    float ix = (kSideRail - 46) / 2, top_y = 74, bottom_y = u.Height() - 58 - 54 * 2;
+    // live icons: Games = the game running now (else the newest clip's game), Clips = the newest clip's thumbnail
+    static int lib_ver = -1;
+    static ClipInfo newest;
+    static bool has_newest = false;
+    if (Library::Get().version != lib_ver) { lib_ver = Library::Get().version; auto r = Library::Get().Recent(1, false); has_newest = !r.empty(); if (has_newest) newest = r[0]; }
+    std::wstring game_path;
+    for (auto& g : a.s.profiles)
+        if (!g.path.empty() && (a.current_game_exe.empty() ? has_newest && !newest.game.empty() && g.name == newest.game : _wcsicmp(g.exe.c_str(), a.current_game_exe.c_str()) == 0)) game_path = g.path;
+    for (int i = 0; i < page::kPageCount; i++) {
+        const auto& n = kNav[i];
+        if (a.s.hidden_nav.find(std::wstring(L"nav:") + n.key) != std::wstring::npos && n.p != g_page && n.p != page::kSettings) continue;
+        bool bottom = n.p == page::kSettings || n.p == page::kPerf;   // at the bottom of the sidebar
+        float& y = bottom ? bottom_y : top_y;
+        Rect hit{6, y, w - 12, 46};
+        bool on = g_page == n.p, hv = u.Hover(hit);
+        if (hv) { u.hand = true; if (label <= 0) u.Tooltip(n.name); }
+        float t = u.Anim(Ui::Id(n.key, 77), on ? 1.f : hv ? 0.5f : 0.f);
+        Rect pill{ix, y, label > 0 ? w - 2 * ix : 46, 46};
+        if (t > 0) u.Fill(pill, on ? Alpha(Hex(0xFFFFFF), 0.11f + 0.04f * t) : Alpha(u.th.hover, t), 23);
+        Color ic = on ? Hex(0xFFFFFF) : Mix(u.th.sub, u.th.text, t * 0.7f);
+        ID2D1Bitmap* img = n.p == page::kGames ? page::ExeIcon(u, game_path) : n.p == page::kClips && has_newest && !newest.shot ? page::Thumb(u, newest.path) : nullptr;
+        if (img) u.Image({ix + 9, y + 9, 28, 28}, img, on || hv ? 1.f : 0.75f, true, n.p == page::kClips ? 8 : 6);
+        else u.Icon({ix, y, 46, 46}, n.glyph, ic);
+        if (label > 0) u.Text({ix + 52, y, kSideFull - ix - 60, 46}, n.name, on ? kBodyBold : kBody, Alpha(ic, label));
+        if (hv && u.pressed) page::Go(n.p);
+        y += 54;
+    }
+    // recorder status at the bottom: a dot, the words in its tooltip
+    Color dot = a.replay_paused ? u.th.warn : a.rec.Active() ? (a.rec.Paused() ? u.th.warn : u.th.danger) : a.engine_on && a.s.replay ? u.th.ok : u.th.faint;
+    if (a.rec.Active() && !a.rec.Paused()) { float p = 0.5f + 0.5f * std::sin(NowMs() / 300.f); dot = Mix(u.th.danger, Hex(0xFFFFFF), p * 0.3f); u.RequestFrame(50); }
+    std::wstring st = a.replay_paused ? L"Paused" : a.rec.Active() ? (a.rec.Paused() ? L"Recording paused" : L"Recording " + FormatDuration(a.rec.Seconds()))
+                    : a.engine_on && a.s.replay ? L"Instant replay on: " + a.s.Hotkey(L"save") + L" saves " + std::to_wstring(a.Effective().seconds) + L" s"
+                    : L"Not recording";
+    Rect sr{6, u.Height() - 58, kSideRail - 12, 44};
+    if (u.Hover(sr)) u.Tooltip(st);
+    u.Circle(kSideRail / 2, sr.y + 22, 6, dot);
+    if (label > 0) u.Text({ix + 52, sr.y, kSideFull - ix - 60, 44}, st, kSmall, Alpha(u.th.sub, label));
+    u.PopClip();
+}
+
+// Changes made from the quick panel apply at once (unless they'd cut a running recording short: then the Apply bar).
+void QuickCommit(App& a) {
+    if (g_pending || (page::NeedsRestart(a.s, g_draft) && a.rec.Active())) g_pending = true;
+    else a.Apply(g_draft);
+}
+
+void DrawQuickPanel(Ui& u, App& a, Rect pill) {
+    const float w = 420, h = 16 + 44 + 96 + 48 * 3 + 44 * 2 + 12;
+    Rect r{pill.x, pill.B() + 8, w, h};
+    u.Fill({r.x, r.y + 8, r.w, r.h}, Hex(0, 0.5f), 16);
+    u.Fill(r, u.th.card, 16); u.Stroke(r, u.th.line, 16);
+    float px = r.x + 18, pw = w - 36, ry = r.y + 16, right = r.R() - 18;
+    // instant replay on/off
+    u.Text({px, ry, pw - 120, 30}, L"INSTANT REPLAY", kSmallBold, u.th.sub);
+    u.Text({right - 110, ry, 46, 30}, g_draft.replay ? L"ON" : L"OFF", kSmallBold, u.th.sub, kRight);
+    bool rep = g_draft.replay;
+    if (u.Toggle(Ui::Id(L"q-replay"), {right - 52, ry, 52, 30}, &rep)) { g_draft.replay = rep; QuickCommit(a); }
+    ry += 44;
+    // game detection
+    Rect box{px, ry, pw, 84};
+    bool bh = u.Hover(box);
+    if (bh) u.hand = true;
+    u.Fill(box, bh ? u.th.hover : u.th.card2, 12);
+    bool found = !a.current_game.empty();
+    u.Icon({box.x, box.y + 8, box.w, 28}, icon::Game, found ? u.th.ok : u.th.sub);
+    u.Text({box.x + 10, box.y + 34, box.w - 20, 24}, found ? L"Recording " + a.current_game : L"Waiting for a game", kBody, u.th.text, kCenter);
+    u.Text({box.x + 10, box.y + 58, box.w - 20, 20}, found ? L"Settings for this game" : L"Click here if TAO hasn't found your game", kSmall, u.th.sub, kCenter);
+    if (bh && u.pressed) { g_quick = false; page::Go(page::kGames); }
+    ry += 96;
+    auto label = [&](wchar_t g, const std::wstring& s) { u.Icon({px - 4, ry, 28, 44}, g, u.th.text, kIconSmall); u.Text({px + 30, ry, 150, 44}, s, kBody, u.th.text); };
+    // capture source
+    label(icon::Monitor, L"Capture");
+    int mode = g_draft.source == L"window" ? 0 : 1;
+    if (u.Segmented(Ui::Id(L"q-src"), {right - 200, ry + 5, 200, 34}, {L"Game", L"Desktop"}, &mode)) {
+        g_draft.source = mode == 0 ? L"window" : L"monitor";
+        QuickCommit(a);
+        if (!g_pending) u.Toast(mode == 0 ? L"Recording the game's window (the screen until a game is running)" : L"Recording the whole screen");
+    }
+    ry += 48;
+    // quality
+    label(icon::Video, L"Quality");
+    std::wstring q = (g_draft.height ? std::to_wstring(g_draft.height) + L"p " : L"Native ") + std::to_wstring(g_draft.fps) + L" FPS";
+    u.Text({right - 240, ry, 194, 44}, q, kBody, u.th.text, kRight);
+    if (u.IconButton(Ui::Id(L"q-qual"), {right - 38, ry + 4, 38, 36}, icon::Settings, L"Quality settings")) { g_quick = false; page::SettingsTab(0); page::Go(page::kSettings); }
+    ry += 48;
+    // microphone
+    label(icon::Mic, L"Microphone");
+    static std::vector<std::pair<std::wstring, std::wstring>> mics;
+    static int64_t listed = 0;
+    if (NowMs() - listed > 10000) { mics = ListAudioDevices(true); listed = NowMs(); }
+    std::vector<std::wstring> names = {L"Windows default"};
+    int sel = 0;
+    for (size_t i = 0; i < mics.size(); i++) { names.push_back(mics[i].second); if (mics[i].first == g_draft.mic_device) sel = (int)i + 1; }
+    if (u.Dropdown(Ui::Id(L"q-mic"), {right - 240, ry + 5, 190, 34}, names, &sel)) { g_draft.mic_device = sel ? mics[sel - 1].first : L""; QuickCommit(a); }
+    u.Meter({right - 40, ry + 18, 40, 8}, a.engine_on && a.s.mic ? a.mic.level.load() : 0, a.engine_on && a.s.mic ? a.mic.peak.load() : 0);
+    if (a.engine_on) u.RequestFrame(80);
+    ry += 48;
+    // shortcuts into Settings
+    auto link = [&](wchar_t g, const std::wstring& s, int tab) {
+        Rect lr{px - 8, ry, pw + 16, 44};
+        bool lh = u.Hover(lr);
+        if (lh) { u.hand = true; u.Fill(lr, u.th.hover, 10); }
+        label(g, s);
+        u.Icon({right - 30, ry, 30, 44}, icon::Forward, u.th.sub, kIconSmall);
+        if (lh && u.pressed) { g_quick = false; page::SettingsTab(tab); page::Go(page::kSettings); }
+        ry += 44;
+    };
+    link(icon::Audio, L"Audio sources", 1);
+    link(icon::Settings, L"Recorder settings", 0);
+    if ((u.pressed && !r.Has(u.mx, u.my) && !pill.Has(u.mx, u.my) && !u.ModalOpen()) || u.KeyPressed(VK_ESCAPE)) g_quick = false;
+}
+
+// Minimize / maximize / close at the top right (there's no Windows title bar).
+void DrawCaptionButtons(Ui& u) {
+    const float bw = 46, bh = 34;
+    const wchar_t glyphs[3] = {0xE921, (wchar_t)(IsZoomed(g_wnd) ? 0xE923 : 0xE922), 0xE8BB};
+    for (int i = 0; i < 3; i++) {
+        Rect r{u.Width() - bw * (3 - i), 0, bw, bh};
+        g_top_controls.push_back(r);
+        bool hv = u.Hover(r);
+        if (hv) u.Fill(r, i == 2 ? Hex(0xC42B1C) : Alpha(Hex(0xFFFFFF), 0.08f));
+        u.Icon(r, glyphs[i], hv ? Hex(0xFFFFFF) : u.th.sub, kIconSmall);
+        if (hv && u.pressed) {
+            if (i == 0) ShowWindow(g_wnd, SW_MINIMIZE);
+            else if (i == 1) ShowWindow(g_wnd, IsZoomed(g_wnd) ? SW_RESTORE : SW_MAXIMIZE);
+            else PostMessageW(g_wnd, WM_CLOSE, 0, 0);
+        }
+    }
+}
+
+// Startup screen: the cat ears over "TAO", a tail curling out of the O; shown ~1 s, then fades out.
+ComPtr<ID2D1Bitmap1> g_mark;
+bool SplashActive() { return g_opened_ms && NowMs() - g_opened_ms < 1700; }
+void DrawSplash(Ui& u) {
+    float t = (NowMs() - g_opened_ms) / 1000.f;
+    if (!SplashActive()) return;
+    float k = t < 1.1f ? 1.f : std::max(0.f, 1.f - (t - 1.1f) / 0.6f);   // opacity
+    u.RequestFrame(16);
+    ID2D1DeviceContext* dc = u.Dc();
+    float W = u.Width(), H = u.Height(), cx = W / 2, cy = H / 2;
+    u.Fill({0, 0, W, H}, Hex(0x02050A, k));
+    for (int side = 0; side < 2; side++) {   // soft blue glow at both edges
+        D2D1_GRADIENT_STOP st[2] = {{0, {0.05f, 0.35f, 0.75f, 0.55f * k}}, {1, {0.02f, 0.05f, 0.1f, 0}}};
+        ComPtr<ID2D1GradientStopCollection> sc; ComPtr<ID2D1RadialGradientBrush> rb;
+        dc->CreateGradientStopCollection(st, 2, &sc);
+        D2D1_POINT_2F c{side ? W + 40 : -40, cy};
+        if (sc && SUCCEEDED(dc->CreateRadialGradientBrush({c, {0, 0}, W * 0.35f, H * 0.6f}, sc.Get(), &rb))) dc->FillEllipse({c, W * 0.35f, H * 0.6f}, rb.Get());
+    }
+    if (!g_mark) g_mark = u.LoadBitmapRes(4);
+    ComPtr<IDWriteTextFormat> big;
+    u.Dw()->CreateTextFormat(L"Segoe UI Variable Display", nullptr, DWRITE_FONT_WEIGHT_EXTRA_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 110, L"en-us", &big);
+    if (!big) return;
+    ComPtr<IDWriteTextLayout> lay;
+    u.Dw()->CreateTextLayout(L"TAO", 3, big.Get(), 2000, 200, &lay);
+    DWRITE_TEXT_METRICS m{}; if (lay) lay->GetMetrics(&m);
+    float tx = cx - m.width / 2, ty = cy - m.height / 2 + 30;
+    if (g_mark) {
+        D2D1_SIZE_F s = g_mark->GetSize();
+        float mw = m.width * 0.62f, mh = s.width > 0 ? mw * s.height / s.width : 0;
+        u.Image({cx - mw / 2, ty - mh + 18, mw, mh}, g_mark.Get(), k, false);
+    }
+    ComPtr<ID2D1SolidColorBrush> br; dc->CreateSolidColorBrush({0.96f, 0.98f, 1.f, k}, &br);
+    if (lay && br) dc->DrawTextLayout({tx, ty}, lay.Get(), br.Get());
+    // the tail: out of the O's right side, curling up
+    ComPtr<ID2D1Factory> f; dc->GetFactory(&f);
+    ComPtr<ID2D1PathGeometry> tail; ComPtr<ID2D1GeometrySink> sk;
+    float ox = tx + m.width - 6, oy = ty + m.height * 0.62f;
+    if (f && SUCCEEDED(f->CreatePathGeometry(&tail)) && SUCCEEDED(tail->Open(&sk))) {
+        sk->BeginFigure({ox, oy}, D2D1_FIGURE_BEGIN_HOLLOW);
+        sk->AddBezier({{ox + 46, oy + 14}, {ox + 70, oy - 30}, {ox + 52, oy - 62}});
+        sk->AddBezier({{ox + 42, oy - 80}, {ox + 22, oy - 72}, {ox + 30, oy - 58}});
+        sk->EndFigure(D2D1_FIGURE_END_OPEN);
+        sk->Close();
+        ComPtr<ID2D1StrokeStyle> round;
+        D2D1_STROKE_STYLE_PROPERTIES sp{D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND};
+        f->CreateStrokeStyle(sp, nullptr, 0, &round);
+        dc->DrawGeometry(tail.Get(), br.Get(), 11, round.Get());
+    }
+}
+
+// Top left: what TAO is recording + the save key; click for the quick panel.
+void DrawStatusBar(Ui& u, App& a, float left) {
+    bool game_mode = g_draft.source == L"window";
+    std::wstring status = !a.engine_on || !a.s.replay ? L"Replay off" : !a.current_game.empty() ? a.current_game
+                        : game_mode ? L"Waiting for a game" : L"Recording the screen";
+    float y = 7, h = 34;
+    int style = a.s.top_style;   // 0 pill, 1 the pill is a cat lying down, 2 one bar across the whole top
+    bool cat = style == 1;
+    if (style == 2) u.Fill({left + 8, -20, u.Width() - left - 8 - 146, kTopH - 2 + 20}, u.th.card, 20);   // only its bottom corners show
+    Rect pill{left + (cat ? 46.f : 16.f), y, std::min(280.f, u.TextWidth(status, kBody) + (cat ? 34.f : 58.f)), h};
+    bool hv = u.Hover(pill);
+    if (hv) { u.hand = true; u.Tooltip(L"Recorder"); }
+    if (style != 2 || hv || g_quick) u.Fill(pill, g_quick || hv ? u.th.hover : cat ? Hex(0x1E1E24) : u.th.card, cat ? h / 2 : 12);
+    if (cat) {
+        u.Svg({pill.x - 32, y - 3, 41, 38}, kCatHead);
+        u.Svg({pill.R() - 8, y - 4, 30, 30}, kCatTail);
+        u.Text({pill.x + 16, y, pill.w - 24, h}, status, kBody, u.th.text);
+    } else {
+        u.Icon({pill.x + 8, y, 28, h}, game_mode || !a.current_game.empty() ? icon::Game : icon::Monitor, !a.current_game.empty() ? u.th.ok : u.th.sub, kIconSmall);
+        u.Text({pill.x + 40, y, pill.w - 48, h}, status, kBody, u.th.text);
+    }
+    if (hv && u.pressed) g_quick = !g_quick;
+    g_top_controls.push_back(pill);
+    float cx = pill.R() + (cat ? 34 : 14);
+    std::wstring clip = L"Clip " + std::to_wstring(a.Effective().seconds) + L"s";
+    u.Text({cx, y, 120, h}, clip, kBody, u.th.sub);
+    cx += u.TextWidth(clip, kBody) + 10;
+    std::vector<std::wstring> keys;   // "Alt+F11" -> [Alt] [F11]  ("Num+" keeps its plus)
+    std::wstring hk = a.s.Hotkey(L"save");
+    for (size_t p = 0; p < hk.size();) {
+        size_t q = hk.find(L'+', p);
+        if (q == std::wstring::npos) q = hk.size();
+        if (q == p && !keys.empty()) { keys.back() += L"+"; p = q + 1; continue; }
+        keys.push_back(hk.substr(p, q - p)); p = q + 1;
+    }
+    for (auto& k : keys) {
+        float kw = std::max(34.f, u.TextWidth(k, kSmallBold) + 18);
+        u.Fill({cx, y + 2, kw, h - 4}, u.th.card2, 9);
+        u.Text({cx, y + 2, kw, h - 4}, k, kSmallBold, u.th.text, kCenter);
+        cx += kw + 6;
+    }
+    if (g_quick) DrawQuickPanel(u, a, pill);
+}
+
+void DrawPendingBar(Ui& u, App& a, Rect area) {
+    if (!g_pending) return;
+    Rect bar{area.x + 24, area.B() - 70, area.w - 48, 54};
+    u.Fill({bar.x, bar.y + 4, bar.w, bar.h}, Hex(0, 0.3f), 12);
+    u.Fill(bar, u.th.card2, 12); u.Stroke(bar, Alpha(u.th.accent, 0.6f), 12);
+    u.Icon({bar.x + 10, bar.y, 30, bar.h}, icon::Info, u.th.accent);
+    u.Text({bar.x + 44, bar.y, bar.w - 360, bar.h}, a.rec.Active() ? L"Applying restarts the recorder and saves the current recording." : L"These changes restart the recorder (the replay buffer starts fresh).", kBody, u.th.text);
+    if (u.Button(Ui::Id(L"pend-apply"), {bar.R() - 150, bar.y + 9, 136, 36}, L"Apply", icon::Check, true)) {
+        a.Apply(g_draft); g_pending = false; u.Toast(a.engine_error.empty() ? L"Settings applied" : a.engine_error, !a.engine_error.empty());
+    }
+    if (u.Button(Ui::Id(L"pend-discard"), {bar.R() - 270, bar.y + 9, 110, 36}, L"Discard")) { g_draft = a.s; g_pending = false; }
+}
+
+void Render() {
+    Ui& u = g_ui;
+    if (!g_wnd || !u.BeginFrame()) return;
+    App& a = TheApp();
+    u.th.accent = Hex(ParseHex(a.s.accent, 0x7C6CF6));
+    if (!g_pending) g_draft = a.s;  // follow changes made elsewhere (tray, hotkeys, game detection)
+    if (a.s.bg_gradient) u.Gradient({0, 0, u.Width(), u.Height()}, Hex(0x000000), Mix(Hex(0x000000), u.th.accent, 0.28f), 0, true);
+    // Icon rail; with "open on hover" it slides open over the page while the mouse is on it.
+    bool hover = a.s.sidebar_hover;
+    float side = kSideRail;
+    bool over_side = false;
+    if (hover) {
+        static bool open = false;
+        open = u.mx >= 0 && u.mx < (open ? kSideFull : kSideRail);
+        side = u.Anim(Ui::Id(L"sb-open"), open ? kSideFull : kSideRail, 16);
+        over_side = open;
+    }
+    // The quick panel and the clip preview sit above the page: the page ignores the mouse while one is open.
+    g_top_controls.clear();
+    bool splash = SplashActive();
+    bool pre_block = u.block_input;
+    if (splash) u.block_input = true;   // the startup screen is on top
+    bool above = g_quick || page::PreviewIsOpen();
+    if (above) u.top_layer = 9;
+    if (!hover) DrawSidebar(u, a, side);
+    Rect area{kSideRail, 48, u.Width() - kSideRail, u.Height() - 48};   // the top 48 px hold the status pill
+    page::Ctx c{u, a, area, g_draft};
+    bool blocked = u.block_input;
+    u.block_input = blocked || over_side;   // the open sidebar covers the page: the page mustn't react under it
+    switch (g_page) {
+    case page::kHome: page::Home(c); break;
+    case page::kClips: page::Clips(c); break;
+    case page::kEditor: page::Editor(c); break;
+    case page::kGames: page::Games(c); break;
+    case page::kSettings: page::SettingsPage(c); break;
+    case page::kPerf: page::Perf(c); break;
+    default: break;
+    }
+    u.layer = 0;
+    DrawPendingBar(u, a, area);
+    u.layer = page::PreviewIsOpen() ? 0 : 9;
+    DrawStatusBar(u, a, kSideRail);
+    u.layer = 9;
+    DrawCaptionButtons(u);
+    if (page::PreviewIsOpen()) page::PreviewDraw(u);
+    u.layer = 0;
+    if (above && !g_quick && !page::PreviewIsOpen()) u.top_layer = 0;
+    u.block_input = blocked;
+    if (hover) DrawSidebar(u, a, side);
+    if (splash) { u.layer = 9; DrawSplash(u); u.layer = 0; }
+    u.block_input = pre_block;
+    u.EndFrame();
+    u.ClearInput();
+    int ms = u.NextFrameMs();
+    if (ms >= 0 && g_wnd) SetTimer(g_wnd, 1, std::max(1, ms), nullptr);
+}
+
+struct DropSource : IDropSource {
+    LONG refs = 1;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** p) override {
+        if (id == IID_IUnknown || id == IID_IDropSource) { *p = this; AddRef(); return S_OK; }
+        *p = nullptr; return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs); }
+    ULONG STDMETHODCALLTYPE Release() override { LONG r = InterlockedDecrement(&refs); if (!r) delete this; return r; }
+    HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL esc, DWORD keys) override {
+        if (esc) return DRAGDROP_S_CANCEL;
+        if (!(keys & MK_LBUTTON)) return DRAGDROP_S_DROP;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
+};
+}  // namespace
+
+// ---------------------------------------------------------------- public window API
+
+void OpenMainWindow(int pg) {
+    if (AppReady() && TheApp().tray) { LinkOpenUi(TheApp(), pg, L""); return; }   // recorder: the window is its own process
+    if (pg >= 0 && pg < page::kPageCount) g_page = (page::Page)pg;
+    if (g_wnd) {
+        if (IsIconic(g_wnd)) ShowWindow(g_wnd, SW_RESTORE);
+        SetForegroundWindow(g_wnd);
+        InvalidateRect(g_wnd, nullptr, FALSE);
+        return;
+    }
+    if (!g_ole) g_ole = SUCCEEDED(OleInitialize(nullptr));
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSEXW wc{sizeof wc}; wc.style = CS_DBLCLKS; wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = L"TAO.window";
+        wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+        wc.hIconSm = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        RegisterClassExW(&wc);
+        reg = true;
+    }
+    POINT pt; GetCursorPos(&pt);
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{sizeof mi}; GetMonitorInfoW(mon, &mi);
+    UINT dpi = 96, dy; GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dpi, &dy);
+    float s = dpi / 96.f;
+    int W = std::min((int)(1320 * s), (int)(mi.rcWork.right - mi.rcWork.left) - 40), H = std::min((int)(840 * s), (int)(mi.rcWork.bottom - mi.rcWork.top) - 40);
+    int X = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - W) / 2, Y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - H) / 2;
+    g_wnd = CreateWindowExW(WS_EX_ACCEPTFILES, L"TAO.window", L"TAO", WS_OVERLAPPEDWINDOW, X, Y, W, H, nullptr, nullptr, inst, nullptr);
+    BOOL dark = TRUE; DwmSetWindowAttribute(g_wnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
+    int corners = 2; DwmSetWindowAttribute(g_wnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE: round */, &corners, sizeof corners);
+    COLORREF border = RGB(0x24, 0x24, 0x28); DwmSetWindowAttribute(g_wnd, 34 /* DWMWA_BORDER_COLOR */, &border, sizeof border);
+    SetWindowPos(g_wnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);   // apply the frameless layout
+    g_opened_ms = NowMs();
+    if (!g_ui.Init(g_wnd)) { Log("UI init failed"); DestroyWindow(g_wnd); g_wnd = nullptr; return; }
+    g_draft = TheApp().s;
+    ShowWindow(g_wnd, SW_SHOW);
+    SetForegroundWindow(g_wnd);
+    Library::Get().Rescan();
+}
+
+bool MainWindowOpen() { return g_wnd != nullptr; }
+void MainWindowRefresh() { if (g_wnd) InvalidateRect(g_wnd, nullptr, FALSE); }
+void CloseMainWindow() {
+    if (AppReady() && TheApp().tray) { if (TheApp().ui_proc) LinkSend(true, kCmdQuit, L""); return; }
+    if (g_wnd) DestroyWindow(g_wnd);
+}
+bool EditorBusy() { return page::ExportRunning(); }
+void WindowToast(const std::wstring& s) { if (g_wnd) g_ui.Toast(s); }
+void OpenEditorWith(const std::wstring& clip) {
+    if (AppReady() && TheApp().tray) { LinkOpenUi(TheApp(), page::kEditor, clip); return; }
+    OpenMainWindow(page::kEditor); page::EditorOpen(clip);
+}
+
+// ---------------------------------------------------------------- shared helpers
+
+namespace page {
+const NavItem* Nav() { return kNav; }
+void Go(Page p) { if (g_page == kPerf && p != kPerf) PerfRelease(); g_page = p; g_ui.focus = 0; g_ui.top_layer = 0; MainWindowRefresh(); }
+Page Current() { return g_page; }
+
+void Header(Ui& u, Rect r, const std::wstring& title, const std::wstring& sub) {
+    u.Text({r.x, r.y, r.w, 36}, title, kTitle, u.th.text);
+    if (!sub.empty()) u.Text({r.x, r.y + 38, r.w, 22}, sub, kBody, u.th.sub);
+}
+
+Rect Card(Ui& u, Rect r, bool hover) {
+    u.Fill(r, hover ? Mix(u.th.card, u.th.hover, 0.35f) : u.th.card, 16);
+    u.Stroke(r, Alpha(u.th.line, 0.45f), 16);
+    return r;
+}
+
+float Section(Ui& u, float x, float y, float w, const std::wstring& title, const std::wstring& sub) {
+    u.Text({x, y, w, 26}, title, kHeading, u.th.text);
+    if (sub.empty()) return y + 34;
+    u.Text({x, y + 26, w, 20}, sub, kSmall, u.th.sub);
+    return y + 54;
+}
+
+Rect Row(Ui& u, float x, float& y, float w, const std::wstring& label, const std::wstring& help, float ctrl_w, float h) {
+    float ch = h > 56 ? h - 20 : 36;                          // control height (checkbox grids are taller)
+    bool stack = ctrl_w > 60 && w - ctrl_w - 40 < (help.empty() ? 110 : 200);   // no room beside the label: control goes under it
+    float text_w = stack ? w - 40 : w - ctrl_w - 40;
+    float hh = help.empty() ? 0 : u.TextHeight(help, kSmall, text_w);
+    if (stack) {
+        u.Text({x + 20, y + 12, text_w, 22}, label, kBody, u.th.text);
+        if (!help.empty()) u.Text({x + 20, y + 34, text_w, hh + 2}, help, kSmall, u.th.sub, kLeft, false, true);
+        Rect ctrl{x + 20, y + 42 + hh, std::min(ctrl_w, w - 40), ch};
+        y = ctrl.B() + 14;
+        return ctrl;
+    }
+    float rh = std::max(h > 0 ? h : 56.f, 22 + hh + 20);
+    u.Text({x + 20, y + (help.empty() ? 0 : 12), text_w, help.empty() ? rh : 22}, label, kBody, u.th.text);
+    if (!help.empty()) u.Text({x + 20, y + 34, text_w, hh + 2}, help, kSmall, u.th.sub, kLeft, false, true);
+    Rect ctrl{x + w - ctrl_w - 20, y + (rh - ch) / 2, ctrl_w, ch};
+    y += rh;
+    return ctrl;
+}
+
+void Divider(Ui& u, float x, float y, float w) { u.Line(x + 20, y, x + w - 20, y, Alpha(u.th.line, 0.7f)); }
+
+Rect BeginScroll(Ui& u, uint64_t id, Rect area) {
+    auto& st = g_scroll[id];
+    float max_off = std::max(0.f, st.second - area.B() + 24);  // st.second = bottom of the content, in page coordinates
+    if (u.Hover(area) && u.wheel != 0) { st.first -= u.wheel * 72; }
+    st.first = std::clamp(st.first, 0.f, max_off);
+    float off = u.Anim(Ui::Id(id, 1), st.first, 20);
+    u.PushClip(area);
+    u.PushOffset(0, -off);
+    return {area.x, area.y, area.w, area.h};
+}
+
+void EndScroll(Ui& u, uint64_t id, float content_bottom) {
+    u.PopOffset();
+    u.PopClip();
+    g_scroll[id].second = content_bottom;
+}
+
+void ScrollTo(uint64_t id, float y) { g_scroll[id].first = y; }
+
+void Pill(Ui& u, Rect r, const std::wstring& text, Color c) {
+    u.Fill(r, Alpha(c, 0.16f), r.h / 2);
+    u.Text(r, text, kSmallBold, c, kCenter);
+}
+
+void Spark(Ui& u, Rect r, const std::vector<float>& v, Color c, float max_v) {
+    if (v.size() < 2) return;
+    float mx = max_v > 0 ? max_v : *std::max_element(v.begin(), v.end());
+    if (mx <= 0) mx = 1;
+    std::vector<D2D1_POINT_2F> pts;
+    for (size_t i = 0; i < v.size(); i++)
+        pts.push_back({r.x + r.w * i / (v.size() - 1), r.B() - std::min(1.f, v[i] / mx) * (r.h - 2) - 1});
+    u.Polyline(pts, c, 1.6f, true, r.B());
+}
+
+ID2D1Bitmap* ImageFile(Ui& u, const std::wstring& path) {
+    std::wstring key = L"file|" + path;
+    auto it = g_thumbs.find(key);
+    if (it != g_thumbs.end()) return it->second.Get();
+    auto b = u.LoadBitmap(path, 2560);
+    g_thumbs[key] = b;
+    return b.Get();
+}
+
+ID2D1Bitmap* Thumb(Ui& u, const std::wstring& clip) {
+    auto it = g_thumbs.find(clip);
+    if (it != g_thumbs.end()) return it->second.Get();
+    auto miss = g_thumb_miss.find(clip);
+    if (miss != g_thumb_miss.end() && NowMs() - miss->second < 1500) return nullptr;
+    std::wstring t = Library::Get().ThumbPath(clip);
+    if (t.empty()) { g_thumb_miss[clip] = NowMs(); u.RequestFrame(1600); return nullptr; }
+    if (g_thumbs.size() > 400) g_thumbs.clear();
+    auto b = u.LoadBitmap(t, 0);
+    g_thumbs[clip] = b;
+    g_thumb_miss.erase(clip);
+    return b.Get();
+}
+
+
+void DropBitmaps() { g_thumbs.clear(); g_thumb_miss.clear(); g_logo.Reset(); g_mark.Reset(); g_quick = false; }
+
+bool NeedsRestart(const Settings& o, const Settings& s) {
+    return o.fps != s.fps || o.width != s.width || o.height != s.height || o.video_kbps != s.video_kbps || o.keyframe_sec != s.keyframe_sec ||
+           o.codec != s.codec || o.encoder != s.encoder || o.rate != s.rate || o.source != s.source || o.monitor != s.monitor || o.window != s.window ||
+           o.system_audio != s.system_audio || o.mic != s.mic || o.mic_device != s.mic_device || o.out_device != s.out_device ||
+           o.audio_kbps != s.audio_kbps || o.sample_rate != s.sample_rate || o.replay != s.replay || o.seconds != s.seconds ||
+           o.long_seconds != s.long_seconds || o.game_track != s.game_track || o.discord_track != s.discord_track ||
+           o.noise_suppress != s.noise_suppress || o.echo_cancel != s.echo_cancel;
+}
+
+void Commit(Ctx& c) {
+    if (NeedsRestart(c.a.s, c.d)) { g_pending = true; return; }
+    c.a.Apply(c.d);
+}
+
+void BeginKeyCapture(const std::wstring& action) {
+    g_capture = action; g_captured_ready = false;
+    TheApp().HotkeysPause();   // otherwise pressing an existing hotkey would trigger it instead of being captured
+}
+bool KeyCaptureActive(const std::wstring& action) { return g_capture == action; }
+bool TakeCapturedKey(const std::wstring& action, std::wstring* combo) {
+    if (g_capture != action || !g_captured_ready) return false;
+    *combo = g_captured; g_capture.clear(); g_captured_ready = false;
+    return true;
+}
+
+void ShowInFolder(const std::wstring& path) {
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    if (SUCCEEDED(SHParseDisplayName(path.c_str(), nullptr, &pidl, 0, nullptr))) { SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0); CoTaskMemFree(pidl); }
+}
+void OpenWithShell(const std::wstring& path) { ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
+
+std::wstring PickFolder(HWND owner, const std::wstring& title, const std::wstring& start) {
+    ComPtr<IFileOpenDialog> d; std::wstring out;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return out;
+    DWORD o; d->GetOptions(&o); d->SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+    d->SetTitle(title.c_str());
+    ComPtr<IShellItem> si;
+    if (!start.empty() && SUCCEEDED(SHCreateItemFromParsingName(start.c_str(), nullptr, IID_PPV_ARGS(&si)))) d->SetFolder(si.Get());
+    if (SUCCEEDED(d->Show(owner ? owner : g_wnd))) {
+        ComPtr<IShellItem> r; PWSTR p = nullptr;
+        if (SUCCEEDED(d->GetResult(&r)) && SUCCEEDED(r->GetDisplayName(SIGDN_FILESYSPATH, &p))) { out = p; CoTaskMemFree(p); }
+    }
+    return out;
+}
+
+std::vector<std::wstring> PickFiles(HWND owner, bool multi, const wchar_t* name, const wchar_t* spec) {
+    ComPtr<IFileOpenDialog> d; std::vector<std::wstring> out;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return out;
+    DWORD o; d->GetOptions(&o); d->SetOptions(o | FOS_FORCEFILESYSTEM | (multi ? FOS_ALLOWMULTISELECT : 0));
+    COMDLG_FILTERSPEC f[2] = {{name, spec}, {L"All files", L"*.*"}};
+    d->SetFileTypes(2, f);
+    if (SUCCEEDED(d->Show(owner ? owner : g_wnd))) {
+        ComPtr<IShellItemArray> arr; DWORD n = 0;
+        if (SUCCEEDED(d->GetResults(&arr)) && SUCCEEDED(arr->GetCount(&n)))
+            for (DWORD i = 0; i < n; i++) {
+                ComPtr<IShellItem> it; PWSTR p = nullptr;
+                if (SUCCEEDED(arr->GetItemAt(i, &it)) && SUCCEEDED(it->GetDisplayName(SIGDN_FILESYSPATH, &p))) { out.push_back(p); CoTaskMemFree(p); }
+            }
+    }
+    return out;
+}
+
+std::wstring PickSaveFile(HWND owner, const std::wstring& suggested, const wchar_t* name, const wchar_t* spec) {
+    ComPtr<IFileSaveDialog> d; std::wstring out;
+    if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return out;
+    COMDLG_FILTERSPEC f[1] = {{name, spec}};
+    d->SetFileTypes(1, f);
+    size_t slash = suggested.find_last_of(L'\\');
+    if (slash != std::wstring::npos) {
+        ComPtr<IShellItem> folder;
+        if (SUCCEEDED(SHCreateItemFromParsingName(suggested.substr(0, slash).c_str(), nullptr, IID_PPV_ARGS(&folder)))) d->SetFolder(folder.Get());
+        d->SetFileName(suggested.substr(slash + 1).c_str());
+    } else d->SetFileName(suggested.c_str());
+    std::wstring ext = spec; if (ext.rfind(L"*.", 0) == 0) d->SetDefaultExtension(ext.substr(2).c_str());
+    if (SUCCEEDED(d->Show(owner ? owner : g_wnd))) {
+        ComPtr<IShellItem> r; PWSTR p = nullptr;
+        if (SUCCEEDED(d->GetResult(&r)) && SUCCEEDED(r->GetDisplayName(SIGDN_FILESYSPATH, &p))) { out = p; CoTaskMemFree(p); }
+    }
+    return out;
+}
+
+// Drag clips out of TAO into Discord, a chat, a browser upload box, or a folder (same data Explorer provides).
+void DragFilesOut(const std::vector<std::wstring>& paths) {
+    if (paths.empty()) return;
+    std::vector<PIDLIST_ABSOLUTE> ids;
+    for (auto& p : paths) { PIDLIST_ABSOLUTE id = nullptr; if (SUCCEEDED(SHParseDisplayName(p.c_str(), nullptr, &id, 0, nullptr))) ids.push_back(id); }
+    ComPtr<IShellItemArray> arr; ComPtr<IDataObject> data;
+    if (!ids.empty() && SUCCEEDED(SHCreateShellItemArrayFromIDLists((UINT)ids.size(), (LPCITEMIDLIST*)ids.data(), &arr)) &&
+        SUCCEEDED(arr->BindToHandler(nullptr, BHID_DataObject, IID_PPV_ARGS(&data)))) {
+        auto* src = new DropSource();
+        DWORD effect = 0;
+        g_ui.down = false;
+        DoDragDrop(data.Get(), src, DROPEFFECT_COPY | DROPEFFECT_LINK, &effect);
+        src->Release();
+    }
+    for (auto id : ids) CoTaskMemFree(id);
+}
+
+std::wstring DateText(int64_t ft) {
+    FILETIME f{(DWORD)ft, (DWORD)(ft >> 32)}, lf; SYSTEMTIME t, now;
+    FileTimeToLocalFileTime(&f, &lf); FileTimeToSystemTime(&lf, &t); GetLocalTime(&now);
+    static const wchar_t* mon[] = {L"Jan", L"Feb", L"Mar", L"Apr", L"May", L"Jun", L"Jul", L"Aug", L"Sep", L"Oct", L"Nov", L"Dec"};
+    wchar_t b[64];
+    FILETIME nf; SystemTimeToFileTime(&now, &nf);
+    int64_t days = ((((int64_t)nf.dwHighDateTime << 32) | nf.dwLowDateTime) - (((int64_t)lf.dwHighDateTime << 32) | lf.dwLowDateTime)) / 864000000000LL;
+    if (t.wYear == now.wYear && t.wMonth == now.wMonth && t.wDay == now.wDay) swprintf(b, 64, L"Today %02d:%02d", t.wHour, t.wMinute);
+    else if (days <= 1 && t.wDay != now.wDay) swprintf(b, 64, L"Yesterday %02d:%02d", t.wHour, t.wMinute);
+    else if (t.wYear == now.wYear) swprintf(b, 64, L"%ls %d, %02d:%02d", mon[(t.wMonth + 11) % 12], t.wDay, t.wHour, t.wMinute);
+    else swprintf(b, 64, L"%ls %d, %d", mon[(t.wMonth + 11) % 12], t.wDay, t.wYear);
+    return b;
+}
+}  // namespace page
+
+// Test mode (TAO.exe --uishots <dir>): renders every page in a window that is never shown and saves PNGs, so the UI
+// can be checked without putting windows on anyone's screen.
+void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
+    auto mem = LogMem;
+    mem(L"recorder only");
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc{sizeof wc}; wc.style = CS_DBLCLKS; wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = L"TAO.window";
+    RegisterClassExW(&wc);
+    RECT mr{};   // on the recorded display, like a real window on the screen being recorded (same GPU)
+    DisplayRect(TheApp().s.monitor, &mr);
+    g_wnd = CreateWindowExW(0, L"TAO.window", L"TAO", WS_OVERLAPPEDWINDOW, mr.left, mr.top, 1320, 860, nullptr, nullptr, inst, nullptr);
+    if (!g_ui.Init(g_wnd)) { Log("uishots: UI init failed"); return; }
+    g_draft = TheApp().s;
+    Library::Get().Rescan();
+    auto shoot = [&](const std::wstring& name, int frames) {
+        for (int i = 0; i < frames; i++) {   // a few frames: thumbnails/waveforms/decoded video arrive, animations settle
+            MSG msg; while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+            if (i == frames - 1) g_ui.capture_next = true;
+            Render();
+            Sleep(120);
+        }
+        if (!g_ui.captured.empty()) {
+            SaveImage(dir + L"\\" + name + L".png", g_ui.captured.data(), g_ui.captured_w, g_ui.captured_h, g_ui.captured_w * 4, false);
+            g_ui.captured.clear();
+        }
+        mem(name);
+    };
+    {   // first run: the window opens before the first performance sample exists (crashed in 0.1.0)
+        auto saved = std::move(TheApp().perf); TheApp().perf.clear();
+        g_page = page::kHome; shoot(L"home_no_samples", 3);
+        TheApp().perf = std::move(saved);
+    }
+    for (int p = 0; p < page::kPageCount; p++) {
+        g_page = (page::Page)p;
+        if (p == page::kEditor && !clip.empty()) page::EditorOpen(clip);
+        shoot(L"page" + std::to_wstring(p) + L"_" + page::Nav()[p].key, p == page::kEditor ? 25 : 12);
+        if (p == page::kEditor && !clip.empty())
+            for (int t = 1; t < 5; t++) { page::EditorSetTab(t); shoot(L"editor_tab" + std::to_wstring(t), 6); }
+        if (p == page::kSettings)
+            for (int t = 1; t < page::kSettingsTabs; t++) { page::SettingsTab(t); shoot(L"settings_tab" + std::to_wstring(t), 8); }
+        if (p == page::kSettings) page::SettingsTab(0);
+    }
+    g_page = page::kHome; g_opened_ms = NowMs() - 300; shoot(L"splash", 2); g_opened_ms = 0;   // the startup screen
+    g_quick = true; shoot(L"quick_panel", 8); g_quick = false;   // the recorder panel under the status pill
+    {   // cat variants (previews for the user to pick from)
+        Settings& st = TheApp().s; int ts = st.top_style, hc = st.home_cat;
+        st.top_style = 1; st.home_cat = 1; shoot(L"preview_cat_top_and_card", 6);
+        st.top_style = 2; st.home_cat = 2; shoot(L"preview_bar_and_peek", 6);
+        st.top_style = ts; st.home_cat = hc;
+    }
+    PopupMenuImage({{11, L"Rename", icon::Rename}, {13, L"Delete", icon::Delete, L"Del", false, true}, {1, L"Edit", icon::Edit},
+                    {3, L"Show in folder", icon::Folder}, {4, L"Copy", icon::Copy, L"Ctrl+C"}}, dir + L"\\menu_clip.png");
+    PopupMenuImage({{1, L"Open TAO", 0xE80F}, {0, L"", 0, L"", true}, {2, L"Save last 30 s", 0xE74E, L"Alt+F11"}, {3, L"Start recording", 0xE7C8, L"Ctrl+Alt+F9"},
+                    {4, L"Take screenshot", 0xE722, L"Alt+F8"}, {5, L"Open clips folder", 0xE8B7}, {0, L"", 0, L"", true}, {6, L"Exit TAO", 0xE7E8}}, dir + L"\\menu_tray.png");
+    if (!clip.empty()) { page::PreviewOpen(clip); shoot(L"clip_preview", 20); page::PreviewClose(); }
+    // hover sidebar, opened (mouse over the rail) on the Home page
+    App& a = TheApp(); bool was = a.s.sidebar_hover;
+    a.s.sidebar_hover = true; g_page = page::kHome; g_ui.mx = 30; g_ui.my = 300;
+    shoot(L"sidebar_hover_open", 14);
+    g_ui.mx = g_ui.my = -1; shoot(L"sidebar_hover_closed", 14);
+    a.s.sidebar_hover = was;
+    page::EditorRelease();
+    mem(L"editor released");
+    DestroyWindow(g_wnd);
+    mem(L"window closed");
+    for (int k = 1; k <= 2 && !clip.empty(); k++) {   // reopen: memory that grows each time is a leak, not a one-time cost
+        g_wnd = CreateWindowExW(0, L"TAO.window", L"TAO", WS_OVERLAPPEDWINDOW, mr.left, mr.top, 1320, 860, nullptr, nullptr, inst, nullptr);
+        if (!g_ui.Init(g_wnd)) break;
+        g_page = page::kEditor; page::EditorOpen(clip);
+        shoot(L"reopen editor " + std::to_wstring(k), 25);
+        DestroyWindow(g_wnd);
+        mem(L"closed again " + std::to_wstring(k));
+    }
+}

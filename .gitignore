@@ -1,0 +1,19 @@
+# build outputs
+build/
+dist/
+release/
+*.exe
+*.dll
+*.obj
+*.o
+*.pdb
+
+# local runtime files
+tao.ini
+tao.log
+library.db
+cache/
+testclips/
+testshots/
+clip-sound.*
+banner.*

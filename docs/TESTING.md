@@ -1,0 +1,68 @@
+# Testing TAO
+
+All tests run the real engine on the real GPU (no mocks). Build a test copy next to its own settings so it doesn't
+touch your everyday TAO:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1 -Out build\dev\TAO.exe
+```
+
+`build\dev\tao.ini` is that copy's settings. Set `monitor=2` there to test on your second display, so the main screen
+(and whatever private stuff is on it) is never recorded.
+
+## Self-test (after every build)
+
+```powershell
+Start-Process build\dev\TAO.exe -ArgumentList '--selftest', "$PWD\build\dev\selftest.txt" -Wait; Get-Content build\dev\selftest.txt
+```
+
+Takes about a minute. Exit code 0 only if every line is PASS. About 36 checks:
+- hotkey parsing (keys, mouse buttons, numpad), settings save/load round trip, game profiles
+- instant replay: clip saved, readable by Windows' demuxer, 5–6.2 s long, frame rate within 10 % of the setting,
+  right number of audio tracks, at most 2 % dropped frames
+- file recording with pause/resume, cancel (file deleted), crash-safe `.part` handling
+- screenshot at full source resolution
+- anti-cheat guard (refuses protected games)
+- editor export: two parts, 2× speed, crossfade, text, color filter, fade → right length, frame count, one audio track
+- library: import, metadata, thumbnail, rename (keeps favorite/tags), invalid names rejected, rescan after outside delete
+
+The last line names the encoder and codec actually used. To test another encoder, change `encoder=` (`auto`,
+`nvidia`, `intel`, `amd`, `software`) or `codec=` (`h264`, `hevc`, `av1`) in `build\dev\tao.ini` and run it again.
+
+Last results (display 2, Intel UHD): Intel HEVC — all passed; CPU H.264 (`encoder=software`) — all passed,
+510/510 frames encoded.
+
+## UI screenshots
+
+```powershell
+Start-Process build\dev\TAO.exe -ArgumentList '--uishots', "$PWD\build\dev\shots" -Wait
+```
+
+Renders every page, every settings tab and the hover sidebar off-screen to PNG files (no window appears), plus Home
+before the first performance sample (the first-run state that crashed 0.1.0). It records a 5 s clip so the editor page
+shows real video. Point the test copy's `output_dir`/`screenshot_dir` at test folders so its library (and the Home and
+Clips shots) don't show your own clips.
+
+### As a separate window process
+
+Start the test copy in the tray first (`build\dev\TAO.exe --minimized`), then run the same `--uishots` command: it
+links to the running recorder like the real window does (live status, a "save" command, the saved clip in the editor)
+and the recorder's own memory can be watched from outside while it runs. Close the tray copy afterwards.
+
+## Installer
+
+```powershell
+Start-Process dist\TAO-Setup.exe -ArgumentList '/S' -Wait                                    # install silently
+Start-Process "$env:LOCALAPPDATA\Programs\TAO\uninstall.exe" -ArgumentList '/uninstall','/S' -Wait   # remove
+```
+
+Checked: files, Start menu shortcut and Apps & features entry are created, then all removed by the uninstall.
+
+## Benchmarks vs Medal
+
+```powershell
+powershell -ExecutionPolicy Bypass -File bench\medal\run.ps1 -Monitor 2
+```
+
+Runs a synthetic game and measures its FPS with nothing recording, with TAO and with Medal, alternating so heat and
+background noise cancel out. Method and results: [BENCHMARKS.md](BENCHMARKS.md).
