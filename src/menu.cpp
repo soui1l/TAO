@@ -9,6 +9,7 @@
 
 namespace {
 constexpr float kPad = 6, kItemH = 36, kSepH = 9, kRadius = 12;
+static ULONGLONG g_opened = 0;   // the button-up of the click that opened the menu is not a choice
 struct State {
     std::vector<MenuItem> items;
     int hover = -1, result = 0;
@@ -105,8 +106,8 @@ LRESULT CALLBACK MenuProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_MOUSELEAVE: if (g.hover >= 0) { g.hover = -1; Paint(h); } return 0;
-    case WM_LBUTTONUP: { int i = Hit(GET_Y_LPARAM(l) / g.k); if (i >= 0) { g.result = g.items[i].id; g.open = false; } return 0; }
-    case WM_RBUTTONUP: { int i = Hit(GET_Y_LPARAM(l) / g.k); if (i >= 0) { g.result = g.items[i].id; g.open = false; } return 0; }
+    case WM_LBUTTONUP: { if (GetTickCount64() - g_opened < 350) return 0; int i = Hit(GET_Y_LPARAM(l) / g.k); if (i >= 0) { g.result = g.items[i].id; g.open = false; } return 0; }
+    case WM_RBUTTONUP: { if (GetTickCount64() - g_opened < 350) return 0; int i = Hit(GET_Y_LPARAM(l) / g.k); if (i >= 0) { g.result = g.items[i].id; g.open = false; } return 0; }
     case WM_ACTIVATE: if (LOWORD(w) == WA_INACTIVE) g.open = false; return 0;   // clicked somewhere else
     case WM_KEYDOWN:
         if (w == VK_ESCAPE) g.open = false;
@@ -161,7 +162,7 @@ int PopupMenu(const std::vector<MenuItem>& items, POINT at) {
                                nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!wnd) return 0;
     Paint(wnd);
-    g.open = true;
+    g.open = true; g_opened = GetTickCount64();
     ShowWindow(wnd, SW_SHOW);
     SetForegroundWindow(wnd);
     MSG msg{};

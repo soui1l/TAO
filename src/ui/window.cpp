@@ -26,7 +26,8 @@ std::map<uint64_t, std::pair<float, float>> g_scroll;   // id -> (offset, conten
 std::map<std::wstring, ComPtr<ID2D1Bitmap1>> g_thumbs;
 std::map<std::wstring, int64_t> g_thumb_miss;
 const float kSideFull = 216, kSideRail = 68;
-ComPtr<ID2D1Bitmap1> g_logo, g_cats[2];
+ComPtr<ID2D1Bitmap1> g_logo, g_cats[2], g_bgpic;
+std::wstring g_bgpic_path;
 bool g_quick = false;   // the recorder panel under the status pill is open
 std::vector<Rect> g_top_controls;   // clickable things in the top strip (the rest of it drags the window)
 int64_t g_opened_ms = 0;            // when the window opened (startup screen)
@@ -170,6 +171,12 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 
+// Appearance > Background > Picture: loaded only 64 px wide, so stretched over the window it is a soft frosted blur.
+ID2D1Bitmap* BackgroundPicture(Ui& u, const std::wstring& path) {
+    if (path.empty()) return nullptr;
+    if (path != g_bgpic_path) { g_bgpic_path = path; g_bgpic = u.LoadBitmap(path, 64); }
+    return g_bgpic.Get();
+}
 ID2D1Bitmap* Logo(Ui& u) { if (!g_logo) g_logo = u.LoadBitmapRes(3); return g_logo.Get(); }
 
 // Icon rail; with "open on hover" it widens to kSideFull over the page and shows the page names.
@@ -420,12 +427,20 @@ void DrawPendingBar(Ui& u, App& a, Rect area) {
 }
 
 void Render() {
+    // A Windows dialog opened from a button (file picker, ...) or the clip menu runs its own message loop inside our
+    // frame; drawing again from in there re-ran the same click: stacked dialogs, menus that closed at once. One at a time.
+    static bool busy = false;
+    if (busy) return;
+    struct Busy { Busy() { busy = true; } ~Busy() { busy = false; } } guard;
     Ui& u = g_ui;
     if (!g_wnd || !u.BeginFrame()) return;
     App& a = TheApp();
     u.th.accent = Hex(ParseHex(a.s.accent, 0x7C6CF6));
     if (!g_pending) g_draft = a.s;  // follow changes made elsewhere (tray, hotkeys, game detection)
-    if (a.s.bg_gradient) u.Gradient({0, 0, u.Width(), u.Height()}, Hex(0x000000), Mix(Hex(0x000000), u.th.accent, 0.28f), 0, true);
+    if (ID2D1Bitmap* bg = a.s.bg_picture ? BackgroundPicture(u, a.s.bg_image) : nullptr) {   // frosted glass: faint, blurred, dimmed
+        u.Image({0, 0, u.Width(), u.Height()}, bg, 0.42f, true);
+        u.Fill({0, 0, u.Width(), u.Height()}, Hex(0x000000, 0.25f));
+    } else if (a.s.bg_gradient) u.Gradient({0, 0, u.Width(), u.Height()}, Hex(0x000000), Mix(Hex(0x000000), u.th.accent, 0.28f), 0, true);
     // Icon rail; with "open on hover" it slides open over the page while the mouse is on it.
     bool hover = a.s.sidebar_hover;
     float side = kSideRail;
@@ -561,7 +576,8 @@ void Header(Ui& u, Rect r, const std::wstring& title, const std::wstring& sub) {
 }
 
 Rect Card(Ui& u, Rect r, bool hover) {
-    u.Fill(r, hover ? Mix(u.th.card, u.th.hover, 0.35f) : u.th.card, 16);
+    float glass = TheApp().s.bg_picture && !TheApp().s.bg_image.empty() ? 0.72f : 1.f;   // cards let the picture through
+    u.Fill(r, Alpha(hover ? Mix(u.th.card, u.th.hover, 0.35f) : u.th.card, glass), 16);
     u.Stroke(r, Alpha(u.th.line, 0.45f), 16);
     return r;
 }
@@ -654,7 +670,7 @@ ID2D1Bitmap* Thumb(Ui& u, const std::wstring& clip) {
 
 
 ID2D1Bitmap* CatPhoto(Ui& u, int res) { auto& b = g_cats[res == 6]; if (!b) b = u.LoadBitmapRes(res); return b.Get(); }
-void DropBitmaps() { g_thumbs.clear(); g_thumb_miss.clear(); g_logo.Reset(); g_mark.Reset(); g_cats[0].Reset(); g_cats[1].Reset(); g_quick = false; }
+void DropBitmaps() { g_thumbs.clear(); g_thumb_miss.clear(); g_logo.Reset(); g_mark.Reset(); g_cats[0].Reset(); g_cats[1].Reset(); g_bgpic.Reset(); g_bgpic_path.clear(); g_quick = false; }
 
 bool NeedsRestart(const Settings& o, const Settings& s) {
     return o.fps != s.fps || o.width != s.width || o.height != s.height || o.video_kbps != s.video_kbps || o.keyframe_sec != s.keyframe_sec ||

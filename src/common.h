@@ -145,6 +145,8 @@ struct Settings {
     int library_layout = 0;             // 0 grid, 1 list
     bool sidebar_hover = false;         // the icon sidebar slides open with page names when the mouse is over it
     bool bg_gradient = false;
+    bool bg_picture = false;            // background picture (copied next to TAO.exe), blurred and dimmed like frosted glass
+    std::wstring bg_image;
     int top_style = 1, home_cat = 1;    // top bar: 0 pill, 1 the pill is a lying cat (default), 2 one bar across the top; Home cat: 0 off, 1 on the clips card (default), 2 peeking
     std::wstring home_banner;           // picture shown at the top of Home instead of the status cards (copied next to TAO.exe)           // window background: solid black (default) or a gradient tinted with the accent color
     bool clip_sound = true, clip_popup = true;   // when a clip/screenshot is saved: play a sound, show a popup on screen
@@ -156,7 +158,7 @@ struct Settings {
     InputStyle input;                   // keyboard + mouse in clips
     // Discord: "TAO" on the user's Discord profile (only via the Discord app on this PC); optional download button
     bool discord_rpc = true, discord_game = true;
-    std::wstring discord_url;
+    std::wstring discord_url = L"https://github.com/soui1l/TAO";   // the "get" button
     // hotkeys: action key -> combo ("" = off)
     std::vector<std::pair<std::wstring, std::wstring>> hotkeys;
     // games

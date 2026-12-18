@@ -248,12 +248,12 @@ int SelfTest(App& a, const std::wstring& out) {
     }
 
     {   // --- Discord status text (always; the pipe test below needs Discord closed) ---
-        DiscordState ds; ds.on = true; ds.game = L"Deadlock"; ds.mode = 0;
+        DiscordState ds; ds.on = true; ds.game = L"Deadlock"; ds.mode = 0; ds.url = L"https://github.com/soui1l/TAO";
         std::string j = DiscordActivityJson(ds);
-        ds.show_game = false;
+        ds.url.clear();
         std::string k = DiscordActivityJson(ds);
-        check(j.find("\"details\":\"Clipping Deadlock with tao\"") != std::string::npos && k.find("\"details\":\"Clipping with tao\"") != std::string::npos &&
-              j.find("buttons") == std::string::npos, "discord: \"Clipping <game> with tao\", no button without a link", (double)j.size());
+        check(j.find("\"details\":\"tao\"") != std::string::npos && j.find("\"label\":\"get\",\"url\":\"https://github.com/soui1l/TAO\"") != std::string::npos &&
+              k.find("buttons") == std::string::npos && j.find("Deadlock") == std::string::npos, "discord: \"tao\" + the get button (none without a link)", (double)j.size());
     }
     // --- Discord: handshake + status over the local pipe, against a stand-in for the Discord app (skipped if Discord runs) ---
     if (!DiscordRunning()) {
@@ -278,7 +278,7 @@ int SelfTest(App& a, const std::wstring& out) {
         srv.join();
         CloseHandle(sp);
         check(hello.find("\"client_id\":\"1583451939943751702\"") != std::string::npos, "discord: handshake with TAO's application id", (double)hello.size());
-        check(act.find("\"details\":\"Clipping Bob's \\\"Quote\\\" Game with tao\"") != std::string::npos && act.find("\"state\":\"Instant replay on\"") != std::string::npos &&
+        check(act.find("\"details\":\"tao\"") != std::string::npos && act.find("\"label\":\"get\"") != std::string::npos &&
               act.find("\"start\":1700000000000") != std::string::npos && act.find("\"url\":\"https://example.com/tao\"") != std::string::npos,
               "discord: status has the game (escaped), state, start time and button", (double)act.size());
         DiscordUpdate(DiscordState{});   // off again

@@ -577,8 +577,22 @@ void SettingsPage(Ctx& pc) {
             if (!dry && u.Segmented(Ui::Id(L"s-hcat"), r, {L"Off", L"Black cat", L"Drawn cat"}, &d.home_cat)) Commit(c);
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Background", L"", 300);
-            int bg = d.bg_gradient ? 1 : 0;
-            if (!dry && u.Segmented(Ui::Id(L"s-bg"), r, {L"Solid black", L"Gradient"}, &bg)) { d.bg_gradient = bg == 1; Commit(c); }
+            int bg = d.bg_picture ? 2 : d.bg_gradient ? 1 : 0;
+            if (!dry && u.Segmented(Ui::Id(L"s-bg"), r, {L"Solid black", L"Gradient", L"Picture"}, &bg)) { d.bg_gradient = bg == 1; d.bg_picture = bg == 2; Commit(c); }
+            if (d.bg_picture) {
+                Divider(u, x, ry, w);
+                r = Row(u, x, ry, w, L"Background picture", d.bg_image.empty() ? L"A PNG or JPG behind the whole app, soft like frosted glass." : d.bg_image.substr(d.bg_image.find_last_of(L'\\') + 1), 300);
+                if (!dry && u.Button(Ui::Id(L"s-bgimg"), {r.x, r.y, 170, r.h}, L"Choose picture...", icon::Image)) {
+                    auto f = PickFiles(nullptr, false, L"Pictures", L"*.png;*.jpg;*.jpeg");
+                    if (!f.empty()) {   // a copy next to TAO.exe, named after the file (a new name reloads it)
+                        std::wstring dst = ExeDir() + L"\\background-" + f[0].substr(f[0].find_last_of(L'\\') + 1);
+                        if (_wcsicmp(f[0].c_str(), dst.c_str()) == 0 || CopyFileW(f[0].c_str(), dst.c_str(), FALSE)) {
+                            if (!d.bg_image.empty() && _wcsicmp(d.bg_image.c_str(), dst.c_str()) && d.bg_image.rfind(ExeDir() + L"\\background-", 0) == 0) DeleteFileW(d.bg_image.c_str());
+                            d.bg_image = dst; Commit(c);
+                        }
+                    }
+                }
+            }
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Show page names on hover", L"The icon sidebar slides open with the page names while the mouse is over it.", 60);
             if (!dry) { bool v = d.sidebar_hover; if (u.Toggle(Ui::Id(L"s-sbhover"), r, &v)) { d.sidebar_hover = v; Commit(c); } }
@@ -647,10 +661,7 @@ void SettingsPage(Ctx& pc) {
             Rect r = Row(u, x, ry, w, L"Show tao on my Discord profile", DiscordRunning() ? L"Discord is open: your friends see \"tao\" with what it's doing." : L"Discord isn't open right now. tao shows up as soon as it is.", 60);
             if (!dry) { bool v = d.discord_rpc; if (u.Toggle(Ui::Id(L"dc-on"), r, &v)) { d.discord_rpc = v; Commit(c); } }
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Show the game", L"The game's name, e.g. \"Deadlock\" (otherwise just \"tao\").", 60);
-            if (!dry) { bool v = d.discord_game; if (u.Toggle(Ui::Id(L"dc-game"), r, &v)) { d.discord_game = v; Commit(c); } }
-            Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"\"Get tao\" button", L"A public https:// link where friends can download tao. Empty: no button.", 360);
+            r = Row(u, x, ry, w, L"\"get\" button", L"Where it links (a public https:// page). Empty: no button.", 360);
             if (!dry) { std::wstring t = d.discord_url; if (u.TextInput(Ui::Id(L"dc-url"), r, &t, L"https://", true)) { d.discord_url = t; Commit(c); } }
             if (!d.discord_url.empty() && d.discord_url.rfind(L"https://", 0) != 0) {
                 Divider(u, x, ry, w);
@@ -662,7 +673,7 @@ void SettingsPage(Ctx& pc) {
     if (g_tab == 10) {
         y = Top(L"About tao", L"");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
-            Row(u, x, ry, w, L"tao 0.1.10", L"Lightweight game recording and clipping. C++ / Direct3D / Media Foundation, no Electron, no browser, no account.", 10);
+            Row(u, x, ry, w, L"tao 0.1.11", L"Lightweight game recording and clipping. C++ / Direct3D / Media Foundation, no Electron, no browser, no account.", 10);
             Divider(u, x, ry, w);
             Rect r = Row(u, x, ry, w, L"Log file", L"tao.log next to TAO.exe: useful if something goes wrong.", 200);
             if (!dry && u.Button(Ui::Id(L"ab-log"), r, L"Open log")) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + ExeDir() + L"\\tao.log\"").c_str(), nullptr, SW_SHOWNORMAL);
