@@ -111,6 +111,7 @@ struct DiscordState {
 };
 void DiscordUpdate(const DiscordState& s);   // cheap when nothing changed: call it as often as you like
 bool DiscordRunning();                         // the Discord app is open on this PC
+std::string DiscordActivityJson(const DiscordState& s);   // what goes to Discord ("null" = clear)
 
 struct Settings {
     // video

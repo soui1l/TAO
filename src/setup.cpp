@@ -18,9 +18,9 @@ static std::wstring Known(REFKNOWNFOLDERID id) {
     CoTaskMemFree(p);
     return r;
 }
-static bool Ask(const wchar_t* text) { return g_quiet || MessageBoxW(nullptr, text, L"TAO Setup", MB_YESNO | MB_ICONQUESTION) == IDYES; }
-static void Say(const wchar_t* text, UINT icon = MB_ICONINFORMATION) { if (!g_quiet) MessageBoxW(nullptr, text, L"TAO Setup", MB_OK | icon); }
-static std::wstring Shortcut(REFKNOWNFOLDERID where) { return Known(where) + L"\\TAO.lnk"; }
+static bool Ask(const wchar_t* text) { return g_quiet || MessageBoxW(nullptr, text, L"tao setup", MB_YESNO | MB_ICONQUESTION) == IDYES; }
+static void Say(const wchar_t* text, UINT icon = MB_ICONINFORMATION) { if (!g_quiet) MessageBoxW(nullptr, text, L"tao setup", MB_OK | icon); }
+static std::wstring Shortcut(REFKNOWNFOLDERID where) { return Known(where) + L"\\tao.lnk"; }   // lowercase since 0.1.10
 
 // Closes only the TAO.exe running from the install folder (so its files can be replaced or removed).
 static void CloseInstalledTao() {
@@ -60,27 +60,29 @@ static void SetStr(HKEY k, const wchar_t* name, const std::wstring& v) {
 static int Install() {
     SHCreateDirectoryExW(nullptr, g_dir.c_str(), nullptr);
     CloseInstalledTao();
-    if (!WriteTao()) { Say(L"Couldn't write TAO.exe. Exit TAO from its tray icon and run setup again.", MB_ICONERROR); return 2; }
+    if (!WriteTao()) { Say(L"Couldn't write TAO.exe. Exit tao from its tray icon and run setup again.", MB_ICONERROR); return 2; }
     wchar_t self[MAX_PATH]; GetModuleFileNameW(nullptr, self, MAX_PATH);
     std::wstring uninst = g_dir + L"\\uninstall.exe", exe = g_dir + L"\\TAO.exe";
     CopyFileW(self, uninst.c_str(), FALSE);
 
     IShellLinkW* sl = nullptr;
     if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sl)))) {
-        sl->SetPath(exe.c_str()); sl->SetWorkingDirectory(g_dir.c_str()); sl->SetDescription(L"TAO instant replay");
+        sl->SetPath(exe.c_str()); sl->SetWorkingDirectory(g_dir.c_str()); sl->SetDescription(L"tao instant replay");
         IPersistFile* pf = nullptr;
         if (SUCCEEDED(sl->QueryInterface(IID_PPV_ARGS(&pf)))) {
-            pf->Save(Shortcut(FOLDERID_Programs).c_str(), TRUE);
-            pf->Save(Shortcut(FOLDERID_Desktop).c_str(), TRUE);
+            for (auto id : {&FOLDERID_Programs, &FOLDERID_Desktop}) {
+                DeleteFileW(Shortcut(*id).c_str());   // an old "TAO.lnk" would keep its capitals (file names ignore case)
+                pf->Save(Shortcut(*id).c_str(), TRUE);
+            }
             pf->Release();
         }
         sl->Release();
     }
     HKEY k;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, kUninstKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
-        SetStr(k, L"DisplayName", L"TAO");
-        SetStr(k, L"DisplayVersion", L"0.1.9");
-        SetStr(k, L"Publisher", L"TAO");
+        SetStr(k, L"DisplayName", L"tao");
+        SetStr(k, L"DisplayVersion", L"0.1.10");
+        SetStr(k, L"Publisher", L"tao");
         SetStr(k, L"DisplayIcon", exe);
         SetStr(k, L"InstallLocation", g_dir);
         SetStr(k, L"UninstallString", L"\"" + uninst + L"\" /uninstall");
@@ -97,7 +99,7 @@ static int Install() {
 }
 
 static int Uninstall() {
-    if (!Ask(L"Remove TAO and its settings?\n\nYour clips and screenshots are kept.")) return 1;
+    if (!Ask(L"Remove tao and its settings?\n\nYour clips and screenshots are kept.")) return 1;
     CloseInstalledTao();
     DeleteFileW(Shortcut(FOLDERID_Programs).c_str());
     DeleteFileW(Shortcut(FOLDERID_Desktop).c_str());
@@ -114,7 +116,7 @@ static int Uninstall() {
     STARTUPINFOW si{sizeof(si)}; PROCESS_INFORMATION pi{};
     wchar_t tmp[MAX_PATH]; GetTempPathW(MAX_PATH, tmp);  // cmd must not sit inside the folder it removes
     if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, tmp, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
-    Say(L"TAO was removed.");
+    Say(L"tao was removed.");
     return 0;
 }
 

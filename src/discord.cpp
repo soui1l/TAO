@@ -4,6 +4,8 @@
 #include "common.h"
 #include <cstdio>
 
+std::string DiscordActivityJson(const DiscordState& s);
+
 namespace {
 constexpr const char* kAppId = "1583451939943751702";   // the "TAO" application in the Discord Developer Portal
 
@@ -54,18 +56,6 @@ struct Pipe {
     }
 };
 
-std::string Activity(const DiscordState& s) {
-    if (!s.on) return "null";
-    std::wstring details = s.show_game && !s.game.empty() ? s.game : L"TAO";
-    std::wstring state = s.mode == 1 ? L"Recording" : s.mode == 2 ? L"Paused" : s.mode == 0 ? L"Instant replay on" : L"Not recording";
-    std::string a = "{\"details\":" + Json(details) + ",\"state\":" + Json(state);
-    if (s.since > 0) a += ",\"timestamps\":{\"start\":" + std::to_string(s.since * 1000) + "}";   // milliseconds
-    a += ",\"assets\":{\"large_image\":\"tao\",\"large_text\":\"TAO: clip your games\"}";
-    if (s.url.rfind(L"https://", 0) == 0 && s.url.size() < 500 && s.url.find_first_of(L" \"") == std::wstring::npos)
-        a += ",\"buttons\":[{\"label\":\"Get TAO\",\"url\":" + Json(s.url) + "}]";
-    return a + "}";
-}
-
 void Worker() {
     Pipe p;
     DiscordState shown; bool have_shown = false;
@@ -95,7 +85,7 @@ void Worker() {
             std::lock_guard<std::mutex> l(G().m); want = G().want;
         }
         std::string cmd = "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":" + std::to_string(GetCurrentProcessId()) +
-                          ",\"activity\":" + Activity(want) + "},\"nonce\":\"" + std::to_string(nonce) + "\"}";
+                          ",\"activity\":" + DiscordActivityJson(want) + "},\"nonce\":\"" + std::to_string(nonce) + "\"}";
         std::string r;
         if (!p.Send(1, cmd) || !p.Recv(&r)) { Log("discord: disconnected"); p.Close(); have_shown = false; continue; }
         if (r.find("\"evt\":\"ERROR\"") != std::string::npos) Log("discord: %s", r.substr(0, 300).c_str());
@@ -105,6 +95,18 @@ void Worker() {
     }
 }
 }  // namespace
+
+std::string DiscordActivityJson(const DiscordState& s) {
+    if (!s.on) return "null";
+    std::wstring details = s.show_game && !s.game.empty() ? L"Clipping " + s.game + L" with tao" : L"Clipping with tao";
+    std::wstring state = s.mode == 1 ? L"Recording" : s.mode == 2 ? L"Paused" : s.mode == 0 ? L"Instant replay on" : L"Not recording";
+    std::string a = "{\"details\":" + Json(details) + ",\"state\":" + Json(state);
+    if (s.since > 0) a += ",\"timestamps\":{\"start\":" + std::to_string(s.since * 1000) + "}";   // milliseconds
+    a += ",\"assets\":{\"large_image\":\"tao\",\"large_text\":\"tao: clip your games\"}";
+    if (s.url.rfind(L"https://", 0) == 0 && s.url.size() < 500 && s.url.find_first_of(L" \"") == std::wstring::npos)
+        a += ",\"buttons\":[{\"label\":\"Get TAO\",\"url\":" + Json(s.url) + "}]";
+    return a + "}";
+}
 
 void DiscordUpdate(const DiscordState& s) {
     std::lock_guard<std::mutex> l(G().m);

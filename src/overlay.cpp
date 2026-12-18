@@ -83,7 +83,7 @@ void OverlayUpdate() {
     if (s.ov_mic && s.mic) parts.push_back({0, (wchar_t)(a.mic_muted || (s.ptt && !a.ptt_down) ? 0xEC54 : 0xE720), a.mic_muted ? L"Muted" : s.ptt && !a.ptt_down ? L"PTT" : L"Mic"});
     if (s.ov_fps && a.engine_on && a.video.stats.source_fps > 0) { wchar_t b[32]; swprintf(b, 32, L"%.0f FPS", a.video.stats.source_fps.load()); parts.push_back({0, 0, b}); }
     if (s.ov_game && !a.current_game.empty()) parts.push_back({0, 0, a.current_game.substr(0, 28)});
-    if (s.ov_perf && !a.perf.empty()) { wchar_t b[48]; swprintf(b, 48, L"TAO %.1f%% CPU %.0f MB", a.perf.back().cpu, a.perf.back().ram_mb); parts.push_back({0, 0, b}); }
+    if (s.ov_perf && !a.perf.empty()) { wchar_t b[48]; swprintf(b, 48, L"tao %.1f%% CPU %.0f MB", a.perf.back().cpu, a.perf.back().ram_mb); parts.push_back({0, 0, b}); }
     if (parts.empty()) { ShowWindow(g_ov, SW_HIDE); return; }
 
     // measure

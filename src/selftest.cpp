@@ -196,7 +196,7 @@ int SelfTest(App& a, const std::wstring& out) {
         p.segs.push_back({path, 0.5, 2.5, 1});
         p.segs.push_back({path, 3.0, 4.0, 2.0f});
         p.transition = 2; p.trans_dur = 0.4f;
-        TextItem tx; tx.text = L"TAO self-test"; tx.start = 0.2; tx.end = 1.5; p.texts.push_back(tx);
+        TextItem tx; tx.text = L"tao self-test"; tx.start = 0.2; tx.end = 1.5; p.texts.push_back(tx);
         p.brightness = 0.1f; p.filter = 3; p.fade_out = 0.3f;
         ExportSettings xs; xs.width = 1280; xs.height = 720; xs.fps = 30; xs.path = T + L"tao_selftest_export.mp4";
         DeleteFileW(xs.path.c_str());
@@ -247,6 +247,14 @@ int SelfTest(App& a, const std::wstring& out) {
         } else fprintf(f, "INFO  system audio check skipped: something else is playing (level %.2f)\n", quiet);
     }
 
+    {   // --- Discord status text (always; the pipe test below needs Discord closed) ---
+        DiscordState ds; ds.on = true; ds.game = L"Deadlock"; ds.mode = 0;
+        std::string j = DiscordActivityJson(ds);
+        ds.show_game = false;
+        std::string k = DiscordActivityJson(ds);
+        check(j.find("\"details\":\"Clipping Deadlock with tao\"") != std::string::npos && k.find("\"details\":\"Clipping with tao\"") != std::string::npos &&
+              j.find("buttons") == std::string::npos, "discord: \"Clipping <game> with tao\", no button without a link", (double)j.size());
+    }
     // --- Discord: handshake + status over the local pipe, against a stand-in for the Discord app (skipped if Discord runs) ---
     if (!DiscordRunning()) {
         HANDLE sp = CreateNamedPipeW(L"\\\\.\\pipe\\discord-ipc-0", PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 65536, 65536, 0, nullptr);
@@ -270,7 +278,7 @@ int SelfTest(App& a, const std::wstring& out) {
         srv.join();
         CloseHandle(sp);
         check(hello.find("\"client_id\":\"1583451939943751702\"") != std::string::npos, "discord: handshake with TAO's application id", (double)hello.size());
-        check(act.find("\"details\":\"Bob's \\\"Quote\\\" Game\"") != std::string::npos && act.find("\"state\":\"Instant replay on\"") != std::string::npos &&
+        check(act.find("\"details\":\"Clipping Bob's \\\"Quote\\\" Game with tao\"") != std::string::npos && act.find("\"state\":\"Instant replay on\"") != std::string::npos &&
               act.find("\"start\":1700000000000") != std::string::npos && act.find("\"url\":\"https://example.com/tao\"") != std::string::npos,
               "discord: status has the game (escaped), state, start time and button", (double)act.size());
         DiscordUpdate(DiscordState{});   // off again

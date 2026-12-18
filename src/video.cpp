@@ -217,7 +217,7 @@ void VideoEngine::PollGame() {
         bool never_loaded = st == 0 && Now100ns() - game_since_ > 15 * 10000000LL;
         if (st == -1 || never_loaded) {
             Tell(L"Game capture unavailable", game_name_ + L": " +
-                 (st == -1 ? widen(game_sh_->status) : L"TAO could not load into it (is it running as administrator?)") + L". Recording the screen instead.");
+                 (st == -1 ? widen(game_sh_->status) : L"tao could not load into it (is it running as administrator?)") + L". Recording the screen instead.");
             CloseGame(true);
         } else if (++health_ % 10 == 5)  // every 10 s: health line
             Log("game capture: %ls state %ld, presents %lld, copied by hook %lld, taken %lld: %s", game_name_.c_str(), st,
@@ -281,9 +281,9 @@ bool VideoEngine::GameFrame() {
         const wchar_t* fail = nullptr;
         HRESULT hr = S_OK;
         if (memcmp(&ad.AdapterLuid, &game_sh_->adapter, sizeof(LUID)) != 0)
-            fail = L"it renders on a different GPU than the display TAO records";  // ponytail: add a cross-GPU copy if hybrid laptops hit this
+            fail = L"it renders on a different GPU than the display tao records";  // ponytail: add a cross-GPU copy if hybrid laptops hit this
         else if (hr = OpenGameFrames(); FAILED(hr))
-            fail = hr == E_NOTIMPL ? L"the GPU cannot convert its frame format" : L"TAO could not open its frames";
+            fail = hr == E_NOTIMPL ? L"the GPU cannot convert its frame format" : L"tao could not open its frames";
         if (game_sh_->generation != gen) { game_fence_.Reset(); return false; }  // the game recreated them meanwhile: retry next tick
         if (fail) { Tell(L"Game capture unavailable", game_name_ + L": " + fail + L". Recording the screen instead."); CloseGame(true); return false; }
         game_gen_ = gen;

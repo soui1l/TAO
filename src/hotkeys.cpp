@@ -119,7 +119,7 @@ void Hotkeys::Apply(HWND hwnd, const Settings& s, const std::wstring& game_save)
         std::wstring key = acts[i].key, combo = (key == L"save" && !game_save.empty()) ? game_save : s.Hotkey(key);
         UINT mods, vk;
         if (combo.empty()) { status[key] = L"off"; continue; }
-        if (!Parse(combo, &mods, &vk)) { status[key] = L"Not a key TAO understands"; continue; }
+        if (!Parse(combo, &mods, &vk)) { status[key] = L"Not a key tao understands"; continue; }
         auto k = std::make_pair(mods, vk);
         if (used.count(k)) { status[key] = std::wstring(L"Same key as \"") + acts[used[k]].name + L"\""; continue; }
         used[k] = i;

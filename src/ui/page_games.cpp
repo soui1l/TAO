@@ -49,7 +49,7 @@ void Games(Ctx& c) {
     Ui& u = c.u; App& a = c.a; Settings& d = c.d;
     if (!g_scanned) StartScan();
     float x = c.r.x + 32, y = c.r.y + 28, w = c.r.w - 64;
-    Header(u, {x, y, w - 360, 64}, L"Games", L"TAO detects games when they run. Each game can have its own recording settings.");
+    Header(u, {x, y, w - 360, 64}, L"Games", L"tao detects games when they run. Each game can have its own recording settings.");
     if (u.Button(Ui::Id(L"g-add"), {x + w - 170, y + 10, 170, 38}, L"Add a game...", icon::Add, true)) {
         auto f = PickFiles(nullptr, false, L"Programs", L"*.exe");
         if (!f.empty()) {
@@ -74,7 +74,7 @@ void Games(Ctx& c) {
     std::sort(lib.begin(), lib.end(), [](auto* p, auto* q) { return _wcsicmp(p->name.c_str(), q->name.c_str()) < 0; });
     u.Text({x + 16, ly, lw - 32, 22}, L"YOUR GAMES (" + std::to_wstring(lib.size()) + L")", kSmallBold, u.th.faint);
     ly += 30;
-    if (lib.empty()) { u.Text({x + 16, ly, lw - 32, 60}, L"No games yet. Start a game and TAO adds it, or add one from the installed list below.", kSmall, u.th.sub, kLeft, false, true); ly += 64; }
+    if (lib.empty()) { u.Text({x + 16, ly, lw - 32, 60}, L"No games yet. Start a game and tao adds it, or add one from the installed list below.", kSmall, u.th.sub, kLeft, false, true); ly += 64; }
     for (auto* g : lib) {
         Rect r{x + 8, ly, lw - 16, 56};
         bool on = _wcsicmp(g_sel.c_str(), g->exe.c_str()) == 0, hv = u.Hover(r), running = _wcsicmp(a.current_game_exe.c_str(), g->exe.c_str()) == 0;
@@ -122,7 +122,7 @@ void Games(Ctx& c) {
     if (it == d.profiles.end()) {
         Rect e = Card(u, {rx, y, rw, 200});
         u.Icon({e.x, e.y + 30, e.w, 40}, icon::Game, u.th.faint, kIconBig);
-        u.Text({e.x + 20, e.y + 84, e.w - 40, 80}, L"Select a game to change how TAO records it: quality, audio, game capture, automatic recording and its own hotkey.", kBody, u.th.sub, kCenter, false, true);
+        u.Text({e.x + 20, e.y + 84, e.w - 40, 80}, L"Select a game to change how tao records it: quality, audio, game capture, automatic recording and its own hotkey.", kBody, u.th.sub, kCenter, false, true);
         return;
     }
     GameProfile& g = *it;
@@ -135,7 +135,7 @@ void Games(Ctx& c) {
     if (u.TextInput(Ui::Id(L"g-name"), {px + 76, py + 2, pw - 260, 40}, &name, L"Game name", true)) { g.name = name.empty() ? g.exe : name; Commit(c); }
     if (u.Button(Ui::Id(L"g-remove"), {px + pw - 168, py + 4, 148, 36}, L"Remove", icon::Delete)) {
         std::wstring exe = g.exe;
-        u.ShowModal({L"Remove " + g.name + L"?", L"TAO forgets its settings and won't treat it as a game any more (clips are not touched).", L"Remove", L"Cancel", true,
+        u.ShowModal({L"Remove " + g.name + L"?", L"tao forgets its settings and won't treat it as a game any more (clips are not touched).", L"Remove", L"Cancel", true,
                      [exe, &c] { for (auto& p : c.d.profiles) if (p.exe == exe) p.hidden = true; Commit(c); g_sel.clear(); }});
     }
     py += 60;
@@ -146,8 +146,8 @@ void Games(Ctx& c) {
     }
     Divider(u, px, py, pw);
     const wchar_t* ac = AntiCheat(g.exe, g.path);
-    r = Row(u, px, py, pw, L"Game capture", ac ? std::wstring(L"Not available: ") + ac + L". TAO records the screen for this game to keep your account safe."
-                                               : L"Record straight from the game (lower FPS cost than screen capture). Loads a small TAO file into the game, like OBS; only for single-player or casual games without anti-cheat. Direct3D 11 games.", 60);
+    r = Row(u, px, py, pw, L"Game capture", ac ? std::wstring(L"Not available: ") + ac + L". tao records the screen for this game to keep your account safe."
+                                               : L"Record straight from the game (lower FPS cost than screen capture). Loads a small tao file into the game, like OBS; only for single-player or casual games without anti-cheat. Direct3D 11 games.", 60);
     if (!ac) { bool v = g.capture; if (u.Toggle(Ui::Id(L"g-cap"), r, &v)) { g.capture = v; Commit(c); } }
     else u.Icon(r, icon::Shield, u.th.warn);
     Divider(u, px, py, pw);

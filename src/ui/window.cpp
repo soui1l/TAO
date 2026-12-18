@@ -150,7 +150,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CLOSE:
         if (TheApp().s.close_to_tray) {
             DestroyWindow(h);   // first, so the note below goes to the tray instead of the closing window
-            if (!g_told_tray) { g_told_tray = true; TheApp().Notify(L"TAO is still recording", L"It keeps running in the tray. Right-click the tray icon to exit."); }
+            if (!g_told_tray) { g_told_tray = true; TheApp().Notify(L"tao is still recording", L"It keeps running in the tray. Right-click the tray icon to exit."); }
         } else if (TheApp().remote) { LinkSend(false, kCmdExit, L""); DestroyWindow(h); }   // exits TAO (the recorder too)
         else DestroyWindow(TheApp().hwnd);
         return 0;
@@ -248,7 +248,7 @@ void DrawQuickPanel(Ui& u, App& a, Rect pill) {
     bool found = !a.current_game.empty();
     u.Icon({box.x, box.y + 8, box.w, 28}, icon::Game, found ? u.th.ok : u.th.sub);
     u.Text({box.x + 10, box.y + 34, box.w - 20, 24}, found ? L"Recording " + a.current_game : L"Waiting for a game", kBody, u.th.text, kCenter);
-    u.Text({box.x + 10, box.y + 58, box.w - 20, 20}, found ? L"Settings for this game" : L"Click here if TAO hasn't found your game", kSmall, u.th.sub, kCenter);
+    u.Text({box.x + 10, box.y + 58, box.w - 20, 20}, found ? L"Settings for this game" : L"Click here if tao hasn't found your game", kSmall, u.th.sub, kCenter);
     if (bh && u.pressed) { g_quick = false; page::Go(page::kGames); }
     ry += 96;
     auto label = [&](wchar_t g, const std::wstring& s) { u.Icon({px - 4, ry, 28, 44}, g, u.th.text, kIconSmall); u.Text({px + 30, ry, 150, 44}, s, kBody, u.th.text); };
@@ -335,20 +335,20 @@ void DrawSplash(Ui& u) {
     u.Dw()->CreateTextFormat(L"Segoe UI Variable Display", nullptr, DWRITE_FONT_WEIGHT_EXTRA_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 110, L"en-us", &big);
     if (!big) return;
     ComPtr<IDWriteTextLayout> lay;
-    u.Dw()->CreateTextLayout(L"TAO", 3, big.Get(), 2000, 200, &lay);
+    u.Dw()->CreateTextLayout(L"tao", 3, big.Get(), 2000, 200, &lay);
     DWRITE_TEXT_METRICS m{}; if (lay) lay->GetMetrics(&m);
     float tx = cx - m.width / 2, ty = cy - m.height / 2 + 30;
     if (g_mark) {
         D2D1_SIZE_F s = g_mark->GetSize();
-        float mw = m.width * 0.62f, mh = s.width > 0 ? mw * s.height / s.width : 0;
-        u.Image({cx - mw / 2, ty - mh + 18, mw, mh}, g_mark.Get(), k, false);
+        float mw = m.width * 0.7f, mh = s.width > 0 ? mw * s.height / s.width : 0;   // lowercase: the ears sit on "ao", clear of the t
+        u.Image({cx + m.width * 0.11f - mw / 2, ty - mh + 64, mw, mh}, g_mark.Get(), k, false);
     }
     ComPtr<ID2D1SolidColorBrush> br; dc->CreateSolidColorBrush({0.96f, 0.98f, 1.f, k}, &br);
     if (lay && br) dc->DrawTextLayout({tx, ty}, lay.Get(), br.Get());
-    // the tail: out of the O's right side, curling up
+    // the tail: out of the o's right side, curling up
     ComPtr<ID2D1Factory> f; dc->GetFactory(&f);
     ComPtr<ID2D1PathGeometry> tail; ComPtr<ID2D1GeometrySink> sk;
-    float ox = tx + m.width - 6, oy = ty + m.height * 0.62f;
+    float ox = tx + m.width - 6, oy = ty + m.height * 0.70f;
     if (f && SUCCEEDED(f->CreatePathGeometry(&tail)) && SUCCEEDED(tail->Open(&sk))) {
         sk->BeginFigure({ox, oy}, D2D1_FIGURE_BEGIN_HOLLOW);
         sk->AddBezier({{ox + 46, oy + 14}, {ox + 70, oy - 30}, {ox + 52, oy - 62}});
@@ -522,7 +522,7 @@ void OpenMainWindow(int pg) {
     float s = dpi / 96.f;
     int W = std::min((int)(1320 * s), (int)(mi.rcWork.right - mi.rcWork.left) - 40), H = std::min((int)(840 * s), (int)(mi.rcWork.bottom - mi.rcWork.top) - 40);
     int X = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - W) / 2, Y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - H) / 2;
-    g_wnd = CreateWindowExW(WS_EX_ACCEPTFILES, L"TAO.window", L"TAO", WS_OVERLAPPEDWINDOW, X, Y, W, H, nullptr, nullptr, inst, nullptr);
+    g_wnd = CreateWindowExW(WS_EX_ACCEPTFILES, L"TAO.window", L"tao", WS_OVERLAPPEDWINDOW, X, Y, W, H, nullptr, nullptr, inst, nullptr);
     BOOL dark = TRUE; DwmSetWindowAttribute(g_wnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
     int corners = 2; DwmSetWindowAttribute(g_wnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE: round */, &corners, sizeof corners);
     COLORREF border = RGB(0x24, 0x24, 0x28); DwmSetWindowAttribute(g_wnd, 34 /* DWMWA_BORDER_COLOR */, &border, sizeof border);
@@ -779,7 +779,7 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
     RegisterClassExW(&wc);
     RECT mr{};   // on the recorded display, like a real window on the screen being recorded (same GPU)
     DisplayRect(TheApp().s.monitor, &mr);
-    g_wnd = CreateWindowExW(0, L"TAO.window", L"TAO", WS_OVERLAPPEDWINDOW, mr.left, mr.top, 1320, 860, nullptr, nullptr, inst, nullptr);
+    g_wnd = CreateWindowExW(0, L"TAO.window", L"tao", WS_OVERLAPPEDWINDOW, mr.left, mr.top, 1320, 860, nullptr, nullptr, inst, nullptr);
     if (!g_ui.Init(g_wnd)) { Log("uishots: UI init failed"); return; }
     g_draft = TheApp().s;
     Library::Get().Rescan();
@@ -815,6 +815,8 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
         InputStyle saved = TheApp().s.input; TheApp().s.input.keys = TheApp().s.input.mouse = true;   // the page follows the live settings
         SetWindowPos(g_wnd, nullptr, 0, 0, 1320, 1900, SWP_NOMOVE | SWP_NOZORDER);
         g_page = page::kSettings; page::SettingsTab(5); shoot(L"settings_overlay_input", 8);
+        g_ui.mx = 1150; g_ui.my = 560;   // the colour picker, opened for the background (it has the opacity slider)
+        page::ColorPickerOpen(g_ui, &TheApp().s.input.bg, &TheApp().s.input.bg_op); shoot(L"color_picker", 4); page::ColorPickerClose(g_ui);
         SetWindowPos(g_wnd, nullptr, 0, 0, 1320, 860, SWP_NOMOVE | SWP_NOZORDER);
         TheApp().s.input = saved; page::SettingsTab(0);
     }
@@ -828,8 +830,8 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
     }
     PopupMenuImage({{11, L"Rename", icon::Rename}, {13, L"Delete", icon::Delete, L"Del", false, true}, {1, L"Edit", icon::Edit},
                     {3, L"Show in folder", icon::Folder}, {4, L"Copy", icon::Copy, L"Ctrl+C"}}, dir + L"\\menu_clip.png");
-    PopupMenuImage({{1, L"Open TAO", 0xE80F}, {0, L"", 0, L"", true}, {2, L"Save last 30 s", 0xE74E, L"Alt+F11"}, {3, L"Start recording", 0xE7C8, L"Ctrl+Alt+F9"},
-                    {4, L"Take screenshot", 0xE722, L"Alt+F8"}, {5, L"Open clips folder", 0xE8B7}, {0, L"", 0, L"", true}, {6, L"Exit TAO", 0xE7E8}}, dir + L"\\menu_tray.png");
+    PopupMenuImage({{1, L"Open tao", 0xE80F}, {0, L"", 0, L"", true}, {2, L"Save last 30 s", 0xE74E, L"Alt+F11"}, {3, L"Start recording", 0xE7C8, L"Ctrl+Alt+F9"},
+                    {4, L"Take screenshot", 0xE722, L"Alt+F8"}, {5, L"Open clips folder", 0xE8B7}, {0, L"", 0, L"", true}, {6, L"Exit tao", 0xE7E8}}, dir + L"\\menu_tray.png");
     if (!clip.empty()) { page::PreviewOpen(clip); shoot(L"clip_preview", 20); page::PreviewClose(); }
     // hover sidebar, opened (mouse over the rail) on the Home page
     App& a = TheApp(); bool was = a.s.sidebar_hover;
@@ -842,7 +844,7 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
     DestroyWindow(g_wnd);
     mem(L"window closed");
     for (int k = 1; k <= 2 && !clip.empty(); k++) {   // reopen: memory that grows each time is a leak, not a one-time cost
-        g_wnd = CreateWindowExW(0, L"TAO.window", L"TAO", WS_OVERLAPPEDWINDOW, mr.left, mr.top, 1320, 860, nullptr, nullptr, inst, nullptr);
+        g_wnd = CreateWindowExW(0, L"TAO.window", L"tao", WS_OVERLAPPEDWINDOW, mr.left, mr.top, 1320, 860, nullptr, nullptr, inst, nullptr);
         if (!g_ui.Init(g_wnd)) break;
         g_page = page::kEditor; page::EditorOpen(clip);
         shoot(L"reopen editor " + std::to_wstring(k), 25);

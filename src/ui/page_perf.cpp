@@ -52,7 +52,7 @@ void Perf(Ctx& c) {
     static int range = 1;
     BeginScroll(u, Ui::Id(L"perf-scroll"), c.r);
     float x = c.r.x + 32, w = c.r.w - 64, y = c.r.y + 28;
-    Header(u, {x, y, w - 320, 64}, L"Performance", L"What TAO itself costs, measured live. Nothing here is estimated.");
+    Header(u, {x, y, w - 320, 64}, L"Performance", L"What tao itself costs, measured live. Nothing here is estimated.");
     u.Segmented(Ui::Id(L"perf-range"), {x + w - 300, y + 10, 300, 38}, {L"1 min", L"5 min", L"15 min"}, &range);
     y += 80;
     size_t want = range == 0 ? 60 : range == 1 ? 300 : 900;
@@ -62,8 +62,8 @@ void Perf(Ctx& c) {
 
     struct Tile { const wchar_t* name; float val; const wchar_t* fmt; const wchar_t* help; };
     Tile tiles[] = {
-        {L"TAO CPU", cur.cpu, L"%.2f %%", L"of the whole machine"}, {L"TAO RAM", cur.ram_mb, L"%.0f MB", L"as in Task Manager"},
-        {L"GPU 3D", g_gpu.g3d, L"%.1f %%", L"TAO's share of the 3D engine"}, {L"GPU encoder", g_gpu.enc, L"%.1f %%", L"video encode engine"},
+        {L"tao CPU", cur.cpu, L"%.2f %%", L"of the whole machine"}, {L"tao RAM", cur.ram_mb, L"%.0f MB", L"as in Task Manager"},
+        {L"GPU 3D", g_gpu.g3d, L"%.1f %%", L"tao's share of the 3D engine"}, {L"GPU encoder", g_gpu.enc, L"%.1f %%", L"video encode engine"},
         {L"Recording FPS", cur.fps, L"%.0f", L"frames encoded per second"}, {L"Dropped frames", (float)a.video.stats.dropped.load(), L"%.0f", L"since the recorder started"},
         {L"Encoding latency", cur.enc_ms, L"%.1f ms", L"frame in -> packet out"}, {L"Bitrate", cur.kbps / 1000, L"%.1f Mbps", L"video + audio"},
         {L"Replay buffer", cur.buffer_mb, L"%.1f MB", L"compressed, in RAM"}, {L"Disk writes", cur.disk_mbps, L"%.1f MB/s", L"0 unless recording to a file"}};
@@ -100,7 +100,7 @@ void Perf(Ctx& c) {
     y += ((charts.size() + 1) / 2) * (ch + 14) + 16;
 
     // idle vs instant replay vs recording
-    y = Section(u, x, y, w, L"By mode", L"Averages over the history above, grouped by what TAO was doing.");
+    y = Section(u, x, y, w, L"By mode", L"Averages over the history above, grouped by what tao was doing.");
     Rect t = Card(u, {x, y, w, 170});
     const wchar_t* modes[] = {L"Idle (not recording)", L"Instant replay", L"Recording to a file"};
     float colx[] = {t.x + 20, t.x + w * 0.38f, t.x + w * 0.54f, t.x + w * 0.70f, t.x + w * 0.86f};

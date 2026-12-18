@@ -3,7 +3,6 @@
 #include "pages.h"
 #include "../library.h"
 #include <shellapi.h>
-#include <commdlg.h>
 #include <algorithm>
 #include <cmath>
 
@@ -34,40 +33,6 @@ Rect GridRow(Ui& u, float x, float& y, float w, const std::wstring& label, const
     int cols = std::max(1, (int)(cw / colw));
     return Row(u, x, y, w, label, help, ctrl_w, (n + cols - 1) / cols * 36.f + 20);
 }
-// Color swatches + "Custom..." (Windows' color dialog). hex: RRGGBB. True when changed.
-bool ColorRow(Ui& u, Rect r, std::wstring* hex, uint64_t id) {
-    static const wchar_t* cols[] = {L"FFFFFF", L"000000", L"3A3A40", L"6E6E74", L"C8D46A", L"7C6CF6", L"2EC5F0", L"3FD08A", L"F5B53D", L"F0566A", L"E86DD8"};
-    int n = std::clamp((int)((r.w - 140) / 32), 3, 11);
-    bool changed = false, preset = false;
-    auto swatch = [&](float sx, uint32_t v, bool sel) {
-        Rect sw{sx, r.y + (r.h - 28) / 2, 28, 28};
-        bool hv = u.Hover(sw);
-        if (hv) u.hand = true;
-        u.Circle(sw.x + 14, sw.y + 14, hv ? 13 : 11.5f, Hex(v));
-        u.Circle(sw.x + 14, sw.y + 14, hv ? 13 : 11.5f, u.th.line, false, 1);   // so black shows on the dark card
-        if (sel) u.Circle(sw.x + 14, sw.y + 14, 14.5f, Hex(0xFFFFFF), false, 2);
-        return hv && u.pressed;
-    };
-    for (int i = 0; i < n; i++) {
-        bool sel = _wcsicmp(hex->c_str(), cols[i]) == 0;
-        preset |= sel;
-        if (swatch(r.x + i * 32, wcstoul(cols[i], nullptr, 16), sel) && !sel) { *hex = cols[i]; changed = true; }
-    }
-    float bx = r.x + n * 32 + 6;
-    if (!preset) { swatch(bx, wcstoul(hex->c_str(), nullptr, 16), true); bx += 34; }
-    if (u.Button(Ui::Id(id, 99), {bx, r.y, 100, r.h}, L"Custom...")) {
-        static COLORREF saved[16];
-        uint32_t v = wcstoul(hex->c_str(), nullptr, 16);
-        CHOOSECOLORW cc{sizeof(cc)};
-        cc.hwndOwner = u.Hwnd(); cc.lpCustColors = saved; cc.Flags = CC_FULLOPEN | CC_RGBINIT;
-        cc.rgbResult = RGB(v >> 16 & 255, v >> 8 & 255, v & 255);
-        if (ChooseColorW(&cc)) {
-            wchar_t b[8]; swprintf(b, 8, L"%02X%02X%02X", GetRValue(cc.rgbResult), GetGValue(cc.rgbResult), GetBValue(cc.rgbResult));
-            *hex = b; changed = true;
-        }
-    }
-    return changed;
-}
 Rect Cell(Rect r, int i, float colw) { int cols = std::max(1, (int)(r.w / colw)); return {r.x + (i % cols) * colw, r.y + (i / cols) * 36.f, colw - 6, 32}; }
 
 template <typename F> float CardBlock(Ui& u, float x, float y, float w, F rows) {
@@ -85,10 +50,10 @@ void Recording(Ctx& c) {
     Ui& u = c.u; App& a = c.a; Settings& d = c.d;
     BeginScroll(u, Ui::Id(L"rec-scroll"), c.r);
     float x = c.r.x + 32, w = std::min(c.r.w - 64, 980.f), y = c.r.y + 28;
-    Header(u, {x, y, w, 64}, L"Recording", L"Instant replay, video quality and what TAO records.");
+    Header(u, {x, y, w, 64}, L"Recording", L"Instant replay, video quality and what tao records.");
     y += 80;
 
-    y = Section(u, x, y, w, L"Instant replay", L"TAO keeps the last moments in memory (never on disk) so a hotkey can save them.");
+    y = Section(u, x, y, w, L"Instant replay", L"tao keeps the last moments in memory (never on disk) so a hotkey can save them.");
     y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
         Rect r = Row(u, x, ry, w, L"Instant replay", L"Keep a rolling buffer while you play.", 60);
         if (!dry) { bool v = d.replay; if (u.Toggle(Ui::Id(L"r-replay"), r, &v)) { d.replay = v; Commit(c); } }
@@ -124,7 +89,7 @@ void Recording(Ctx& c) {
         r = Row(u, x, ry, w, L"Program (Game mode)", L"Game mode records only the detected game's window (even when covered). Enter an exe name to always record that program instead.", 300);
         if (!dry) { std::wstring t = d.window; if (u.TextInput(Ui::Id(L"r-win"), r, &t, L"Detected game", true)) { d.window = t; Commit(c); } }
         Divider(u, x, ry, w);
-        r = Row(u, x, ry, w, L"Record games automatically", L"Start a recording to a file whenever TAO detects a game, and stop when it closes.", 60);
+        r = Row(u, x, ry, w, L"Record games automatically", L"Start a recording to a file whenever tao detects a game, and stop when it closes.", 60);
         if (!dry) { bool v = d.auto_record; if (u.Toggle(Ui::Id(L"r-auto"), r, &v)) { d.auto_record = v; Commit(c); } }
     });
 
@@ -203,7 +168,7 @@ void Recording(Ctx& c) {
     y = Section(u, x, y, w, L"Recording to a file", L"Start/stop with " + a.s.Hotkey(L"rec_start") + L" / " + a.s.Hotkey(L"rec_stop") + L". Uses the same encoder as instant replay: no extra load.");
     y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
         Rect r = Row(u, x, ry, w, a.rec.Active() ? L"Recording: " + FormatDuration(a.rec.Seconds()) + L" (" + FormatBytes(a.rec.Bytes()) + L")" : L"Not recording",
-                     L"Recordings are crash-safe: if Windows or TAO stops suddenly, the file is recovered on the next start.", 300);
+                     L"Recordings are crash-safe: if Windows or tao stops suddenly, the file is recovered on the next start.", 300);
         if (!dry) {
             if (!a.rec.Active()) { if (u.Button(Ui::Id(L"r-start"), r, L"Start recording", icon::Record, true)) a.StartRecording(); }
             else {
@@ -215,7 +180,7 @@ void Recording(Ctx& c) {
         Divider(u, x, ry, w);
         r = Row(u, x, ry, w, L"Clips folder", d.out_dir, 300);
         if (!dry && u.Button(Ui::Id(L"r-dir"), r, L"Change folder", icon::Folder)) {
-            std::wstring p = PickFolder(nullptr, L"Where should TAO save clips?", d.out_dir);
+            std::wstring p = PickFolder(nullptr, L"Where should tao save clips?", d.out_dir);
             if (!p.empty()) { d.out_dir = p; Commit(c); Library::Get().SetRoots(d.out_dir, d.shot_dir); }
         }
     });
@@ -328,7 +293,7 @@ void Audio(Ctx& c) {
             if (u.Button(Ui::Id(L"a-cstest"), {r.R() - 66, r.y, 66, r.h}, L"Test")) { Settings t = d; t.clip_sound = true; PlayClipSound(t); }
         }
         Divider(u, x, ry, w);
-        std::wstring name = d.clip_sound_file.empty() ? L"TAO's sound" : d.clip_sound_file.substr(d.clip_sound_file.find_last_of(L'\\') + 1);
+        std::wstring name = d.clip_sound_file.empty() ? L"tao's sound" : d.clip_sound_file.substr(d.clip_sound_file.find_last_of(L'\\') + 1);
         r = Row(u, x, ry, w, L"Sound", name + L". Your own: an MP3 (or WAV/M4A) up to 5 seconds.", 320);
         if (!dry) {
             if (u.Button(Ui::Id(L"a-cspick"), {r.x, r.y, 170, r.h}, L"Choose MP3...", icon::Music)) {
@@ -344,7 +309,7 @@ void Audio(Ctx& c) {
                     } else u.Toast(L"Couldn't copy that file", true);
                 }
             }
-            if (!d.clip_sound_file.empty() && u.Button(Ui::Id(L"a-csdef"), {r.x + 180, r.y, 140, r.h}, L"Use TAO's")) { d.clip_sound_file.clear(); Commit(c); PlayClipSound(d); }
+            if (!d.clip_sound_file.empty() && u.Button(Ui::Id(L"a-csdef"), {r.x + 180, r.y, 140, r.h}, L"Use tao's")) { d.clip_sound_file.clear(); Commit(c); PlayClipSound(d); }
         }
     });
 
@@ -396,6 +361,7 @@ void SettingsPage(Ctx& pc) {
     }
     u.Line(pc.r.x + list_w + 8, pc.r.y + 24, pc.r.x + list_w + 8, pc.r.B() - 24, Alpha(u.th.line, 0.6f));
     Ctx c{u, a, {pc.r.x + list_w + 10, pc.r.y, pc.r.w - list_w - 10, pc.r.h}, d};
+    if (g_tab != 5) ColorPickerClose(u);
     if (g_tab == 0) { Recording(c); return; }
     if (g_tab == 1) { Audio(c); return; }
     uint64_t sid = Ui::Id(L"set-scroll", g_tab);
@@ -407,9 +373,9 @@ void SettingsPage(Ctx& pc) {
         y = Top(L"General", L"Startup, the tray and notifications.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             struct T { const wchar_t* label; const wchar_t* help; bool* v; } ts[] = {
-                {L"Launch on Windows startup", L"TAO starts in the tray when you sign in.", &d.start_with_windows},
-                {L"Start minimized to the tray", L"Don't open this window when TAO starts.", &d.start_minimized},
-                {L"Closing the window keeps TAO running", L"TAO stays in the tray and keeps recording. Off: closing the window exits TAO.", &d.close_to_tray},
+                {L"Launch on Windows startup", L"tao starts in the tray when you sign in.", &d.start_with_windows},
+                {L"Start minimized to the tray", L"Don't open this window when tao starts.", &d.start_minimized},
+                {L"Closing the window keeps tao running", L"tao stays in the tray and keeps recording. Off: closing the window exits tao.", &d.close_to_tray},
                 {L"Notifications", L"Show a notification when a clip, recording or screenshot is saved.", &d.notify}};
             for (auto& t : ts) {
                 Rect r = Row(u, x, ry, w, t.label, t.help, 60);
@@ -470,12 +436,12 @@ void SettingsPage(Ctx& pc) {
             r = Row(u, x, ry, w, L"Copy screenshots to the clipboard", L"Paste straight into Discord or a chat after pressing " + a.s.Hotkey(L"screenshot") + L".", 60);
             if (!dry) { bool v = d.shot_clipboard; if (u.Toggle(Ui::Id(L"s-shotclip"), r, &v)) { d.shot_clipboard = v; Commit(c); } }
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Delete clips older than", L"Automatic cleanup in TAO's folders (never imported files). Deleted permanently.", 200);
+            r = Row(u, x, ry, w, L"Delete clips older than", L"Automatic cleanup in tao's folders (never imported files). Deleted permanently.", 200);
             int days[] = {0, 7, 14, 30, 60, 90, 180, 365};
             int di = 0; for (int i = 0; i < 8; i++) if (d.cleanup_days == days[i]) di = i;
             if (!dry && u.Dropdown(Ui::Id(L"s-days"), r, {L"Never", L"1 week", L"2 weeks", L"1 month", L"2 months", L"3 months", L"6 months", L"1 year"}, &di)) { d.cleanup_days = days[di]; Commit(c); }
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Maximum storage for clips", L"When TAO's clips go over this, the oldest are deleted permanently.", 200);
+            r = Row(u, x, ry, w, L"Maximum storage for clips", L"When tao's clips go over this, the oldest are deleted permanently.", 200);
             int gbs[] = {0, 10, 25, 50, 100, 250, 500};
             int gi = 0; for (int i = 0; i < 7; i++) if (d.cleanup_gb == gbs[i]) gi = i;
             if (!dry && u.Dropdown(Ui::Id(L"s-gb"), r, {L"No limit", L"10 GB", L"25 GB", L"50 GB", L"100 GB", L"250 GB", L"500 GB"}, &gi)) { d.cleanup_gb = gbs[gi]; Commit(c); }
@@ -512,21 +478,28 @@ void SettingsPage(Ctx& pc) {
             r = Row(u, x, ry, w, L"Size", L"", 300);
             if (!dry) { float v = (float)in.scale; if (u.Slider(Ui::Id(L"i-size"), {r.x, r.y, 240, r.h}, &v, 50, 200, 5)) { in.scale = (int)v; Commit(c); }
                         u.Text({r.x + 246, r.y, 54, r.h}, std::to_wstring(in.scale) + L"%", kSmallBold, u.th.text, kRight); }
-            struct Cr { const wchar_t* n; std::wstring* v; } crs[] = {{L"Keys", &in.key}, {L"Pressed", &in.press}, {L"Letters", &in.text}, {L"Background", &in.bg}};
-            for (auto& cr : crs) {
+            struct Cr { const wchar_t* n; const wchar_t* help; std::wstring* v; int* op; } crs[] = {
+                {L"Keys", L"", &in.key, nullptr}, {L"Pressed", L"Keys and mouse buttons while held.", &in.press, nullptr},
+                {L"Letters", L"", &in.text, nullptr}, {L"Background", L"Opacity too: 0% shows only the keys.", &in.bg, &in.bg_op}};
+            for (auto& cr : crs) {   // a chip with the colour; click it for the picker
                 Divider(u, x, ry, w);
-                r = Row(u, x, ry, w, cr.n, L"", 500);
-                if (!dry && ColorRow(u, r, cr.v, Ui::Id(cr.n, 77))) Commit(c);
+                r = Row(u, x, ry, w, cr.n, cr.help, 200);
+                if (dry) continue;
+                Rect chip{r.x, r.y, r.w, r.h};
+                bool hv = u.Hover(chip);
+                if (hv) u.hand = true;
+                u.Fill(chip, hv ? u.th.hover : u.th.card2, 10);
+                Rect sw{chip.x + 9, chip.y + (chip.h - 22) / 2, 22, 22};
+                u.Fill(sw, Hex(wcstoul(cr.v->c_str(), nullptr, 16)), 6);
+                u.Stroke(sw, u.th.line, 6, 1);
+                u.Text({chip.x + 42, chip.y, chip.w - 50, chip.h}, L"#" + *cr.v + (cr.op ? L"  " + std::to_wstring(*cr.op) + L"%" : L""), kBody, u.th.text);
+                if (hv && u.pressed) ColorPickerOpen(u, cr.v, cr.op);
             }
-            Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Background opacity", L"0% shows only the keys.", 300);
-            if (!dry) { float v = (float)in.bg_op; if (u.Slider(Ui::Id(L"i-bgop"), {r.x, r.y, 240, r.h}, &v, 0, 100, 5)) { in.bg_op = (int)v; Commit(c); }
-                        u.Text({r.x + 246, r.y, 54, r.h}, std::to_wstring(in.bg_op) + L"%", kSmallBold, u.th.text, kRight); }
         });
 
         y = Section(u, x, y, w, L"Status bar over your game", L"Never captured in clips. Toggle with " + a.s.Hotkey(L"overlay") + L".");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
-            Rect r = Row(u, x, ry, w, L"Popup when a clip is saved", L"The TAO logo and the game's name, top centre of the screen for 2 seconds. Never in your clips.", 60);
+            Rect r = Row(u, x, ry, w, L"Popup when a clip is saved", L"The tao logo and the game's name, top centre of the screen for 2 seconds. Never in your clips.", 60);
             if (!dry) { bool v = d.clip_popup; if (u.Toggle(Ui::Id(L"o-pop"), r, &v)) { d.clip_popup = v; Commit(c); } }
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Show overlay", L"Works over windowed and borderless games (exclusive fullscreen games hide it).", 60);
@@ -546,7 +519,7 @@ void SettingsPage(Ctx& pc) {
             r = GridRow(u, x, ry, w, L"Show", L"", 6, 186, 558);
             if (!dry) {
                 struct Ck { const wchar_t* n; bool* v; } cks[] = {{L"Recording status", &d.ov_rec}, {L"Recording time", &d.ov_time}, {L"Microphone", &d.ov_mic},
-                                                               {L"FPS", &d.ov_fps}, {L"Game name", &d.ov_game}, {L"TAO CPU/RAM", &d.ov_perf}};
+                                                               {L"FPS", &d.ov_fps}, {L"Game name", &d.ov_game}, {L"tao CPU/RAM", &d.ov_perf}};
                 for (int i = 0; i < 6; i++) if (u.Checkbox(Ui::Id(cks[i].n, 41), Cell(r, i, 186), cks[i].v, cks[i].n)) Commit(c);
             }
         });
@@ -554,7 +527,7 @@ void SettingsPage(Ctx& pc) {
     }
 
     if (g_tab == 6) {
-        y = Top(L"Privacy", L"TAO never uploads anything and has no account or telemetry. Everything stays on this PC. (Your Discord status is set through the Discord app: Settings > Discord.)");
+        y = Top(L"Privacy", L"tao never uploads anything and has no account or telemetry. Everything stays on this PC. (Your Discord status is set through the Discord app: Settings > Discord.)");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             Rect r = Row(u, x, ry, w, L"Pause when I'm away", L"Stop recording after this long without keyboard/mouse input (not while a game runs).", 200);
             int mins[] = {0, 5, 10, 15, 30, 60};
@@ -639,11 +612,11 @@ void SettingsPage(Ctx& pc) {
     }
 
     if (g_tab == 8) {
-        y = Top(L"Backup and restore", L"Settings live in tao.ini next to TAO.exe: copy the folder and TAO is portable.");
+        y = Top(L"Backup and restore", L"Settings live in tao.ini next to TAO.exe: copy the folder and tao is portable.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             Rect r = Row(u, x, ry, w, L"Back up settings", L"Save a copy of all settings, hotkeys and game profiles.", 200);
             if (!dry && u.Button(Ui::Id(L"b-exp"), r, L"Export...", icon::Export)) {
-                std::wstring p = PickSaveFile(nullptr, L"TAO settings.ini", L"Settings file", L"*.ini");
+                std::wstring p = PickSaveFile(nullptr, L"tao settings.ini", L"Settings file", L"*.ini");
                 if (!p.empty()) u.Toast(CopyFileW(a.ini.c_str(), p.c_str(), FALSE) ? L"Settings exported" : L"Could not write that file", false);
             }
             Divider(u, x, ry, w);
@@ -656,7 +629,7 @@ void SettingsPage(Ctx& pc) {
                 }
             }
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Reset to defaults", L"Every setting back to how TAO ships (clips are not touched).", 200);
+            r = Row(u, x, ry, w, L"Reset to defaults", L"Every setting back to how tao ships (clips are not touched).", 200);
             if (!dry && u.Button(Ui::Id(L"b-reset"), r, L"Reset...")) {
                 u.ShowModal({L"Reset all settings?", L"Hotkeys, quality, audio and game profiles go back to the defaults. Your clips stay where they are.", L"Reset", L"Cancel", true,
                              [&a] { std::wstring tmp = a.ini + L".reset"; DeleteFileW(tmp.c_str()); Settings s = LoadSettings(tmp); DeleteFileW(tmp.c_str());
@@ -669,15 +642,15 @@ void SettingsPage(Ctx& pc) {
     }
 
     if (g_tab == 9) {
-        y = Top(L"Discord", L"Show TAO on your Discord profile, like a game. TAO only tells the Discord app on this PC.");
+        y = Top(L"Discord", L"Show tao on your Discord profile, like a game. tao only tells the Discord app on this PC.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
-            Rect r = Row(u, x, ry, w, L"Show TAO on my Discord profile", DiscordRunning() ? L"Discord is open: your friends see \"TAO\" with what it's doing." : L"Discord isn't open right now. TAO shows up as soon as it is.", 60);
+            Rect r = Row(u, x, ry, w, L"Show tao on my Discord profile", DiscordRunning() ? L"Discord is open: your friends see \"tao\" with what it's doing." : L"Discord isn't open right now. tao shows up as soon as it is.", 60);
             if (!dry) { bool v = d.discord_rpc; if (u.Toggle(Ui::Id(L"dc-on"), r, &v)) { d.discord_rpc = v; Commit(c); } }
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Show the game", L"The game's name, e.g. \"Deadlock\" (otherwise just \"TAO\").", 60);
+            r = Row(u, x, ry, w, L"Show the game", L"The game's name, e.g. \"Deadlock\" (otherwise just \"tao\").", 60);
             if (!dry) { bool v = d.discord_game; if (u.Toggle(Ui::Id(L"dc-game"), r, &v)) { d.discord_game = v; Commit(c); } }
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"\"Get TAO\" button", L"A public https:// link where friends can download TAO. Empty: no button.", 360);
+            r = Row(u, x, ry, w, L"\"Get tao\" button", L"A public https:// link where friends can download tao. Empty: no button.", 360);
             if (!dry) { std::wstring t = d.discord_url; if (u.TextInput(Ui::Id(L"dc-url"), r, &t, L"https://", true)) { d.discord_url = t; Commit(c); } }
             if (!d.discord_url.empty() && d.discord_url.rfind(L"https://", 0) != 0) {
                 Divider(u, x, ry, w);
@@ -687,16 +660,17 @@ void SettingsPage(Ctx& pc) {
     }
 
     if (g_tab == 10) {
-        y = Top(L"About TAO", L"");
+        y = Top(L"About tao", L"");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
-            Row(u, x, ry, w, L"TAO 0.1.9", L"Lightweight game recording and clipping. C++ / Direct3D / Media Foundation, no Electron, no browser, no account.", 10);
+            Row(u, x, ry, w, L"tao 0.1.10", L"Lightweight game recording and clipping. C++ / Direct3D / Media Foundation, no Electron, no browser, no account.", 10);
             Divider(u, x, ry, w);
             Rect r = Row(u, x, ry, w, L"Log file", L"tao.log next to TAO.exe: useful if something goes wrong.", 200);
             if (!dry && u.Button(Ui::Id(L"ab-log"), r, L"Open log")) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + ExeDir() + L"\\tao.log\"").c_str(), nullptr, SW_SHOWNORMAL);
             Divider(u, x, ry, w);
-            Row(u, x, ry, w, L"Updates", L"TAO doesn't check the internet by itself (no background connections). Download new versions yourself and replace TAO.exe; settings and clips are kept.", 10);
+            Row(u, x, ry, w, L"Updates", L"tao doesn't check the internet by itself (no background connections). Download new versions yourself and replace TAO.exe; settings and clips are kept.", 10);
         });
     }
     EndScroll(u, sid, y + 60);
+    if (ColorPicker(u)) Commit(c);   // on top of the page; open only from the Overlay tab
 }
 }  // namespace page

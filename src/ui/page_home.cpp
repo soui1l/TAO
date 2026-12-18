@@ -16,7 +16,7 @@ void Home(Ctx& c) {
     std::wstring sub = a.replay_paused ? L"Paused (privacy app in front or you're away)."
                      : a.rec.Active() ? L"Recording to a file" + std::wstring(a.s.replay ? L", instant replay running too." : L".")
                      : a.engine_on && a.s.replay ? L"Instant replay is on. Press " + a.s.Hotkey(L"save") + L" in game to save the last " + std::to_wstring(a.Effective().seconds) + L" seconds."
-                     : L"TAO isn't recording. Turn on instant replay or start a recording.";
+                     : L"tao isn't recording. Turn on instant replay or start a recording.";
     Header(u, {x, y, w, 64}, L"Home", sub);
     y += 76;
     if (!a.engine_error.empty()) {
