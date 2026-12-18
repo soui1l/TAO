@@ -15,5 +15,6 @@ library.db
 cache/
 testclips/
 testshots/
-clip-sound.*
-banner.*
+/clip-sound.*
+/banner.*
+/background-*

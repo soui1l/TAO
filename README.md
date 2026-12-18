@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/banner.png" alt="tao" width="100%"></p>
+![tao](assets/banner.png)
 
 **tao** is a lightweight game clipping app for Windows. It keeps the last moments of your game in memory and saves them with one hotkey, using a fraction of the CPU and RAM of other clippers.
 
