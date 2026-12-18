@@ -18,6 +18,8 @@ void Home(Ctx& c) {
                      : a.engine_on && a.s.replay ? L"Instant replay is on. Press " + a.s.Hotkey(L"save") + L" in game to save the last " + std::to_wstring(a.Effective().seconds) + L" seconds."
                      : L"tao isn't recording. Turn on instant replay or start a recording.";
     Header(u, {x, y, w, 64}, L"Home", sub);
+    static bool edit = false;   // Edit cards: an x on each status card, removed ones come back from a row of buttons
+    if (!a.s.home_banner.size() && Widget(a.s, L"status") && u.Button(Ui::Id(L"home-edit"), {x + w - 130, y + 14, 130, 34}, edit ? L"Done" : L"Edit cards", edit ? icon::Check : icon::Edit)) edit = !edit;
     y += 76;
     if (!a.engine_error.empty()) {
         Rect b{x, y, w, 52};
@@ -35,9 +37,20 @@ void Home(Ctx& c) {
         u.Image({x, y, w, bh}, banner, 1, true, 18);
         y += bh + 20;
     } else if (Widget(a.s, L"status")) {
-        float cw = (w - 48) / 4, ch = 150;
+        const wchar_t* keys[] = {L"c0", L"c1", L"c2", L"c3"};
+        const wchar_t* names[] = {L"Instant replay", L"Recording", L"Current game", L"Storage"};
+        int n = 0; for (auto k : keys) n += Widget(a.s, k);
+        float cw = (w - 16 * std::max(0, n - 1)) / std::max(1, n), ch = 150;   // the cards you keep share the row
+        int slot = 0; bool hidden_now = false;
+        auto Slot = [&](int k) -> Rect {   // a removed card is drawn nowhere (empty clip) and can't be clicked
+            if (hidden_now) { u.PopClip(); hidden_now = false; }
+            if (!Widget(a.s, keys[k])) { u.PushClip({-10000, -10000, 1, 1}); hidden_now = true; return {-10000, -10000, cw, ch}; }
+            Rect r = Card(u, {x + (slot++) * (cw + 16), y, cw, ch});
+            if (edit && u.IconButton(Ui::Id(keys[k], 61), {r.R() - 42, r.y + 10, 32, 32}, icon::Close, L"Remove this card")) { c.d.hidden_nav += std::wstring(L",w:") + keys[k]; Commit(c); }
+            return r;
+        };
         // instant replay
-        Rect r1 = Card(u, {x, y, cw, ch});
+        Rect r1 = Slot(0);
         u.Icon({r1.x + 16, r1.y + 16, 24, 24}, icon::Clock, u.th.accent);
         u.Text({r1.x + 48, r1.y + 16, cw - 64, 24}, cw > 250 ? L"Instant replay" : L"Replay", kBodyBold, u.th.text);
         u.Text({r1.x + 16, r1.y + 54, cw - 32, 34}, a.engine_on && a.s.replay ? L"Last " + std::to_wstring(a.Effective().seconds) + L" s" : L"Off", kBig, a.engine_on && a.s.replay ? u.th.text : u.th.faint);
@@ -45,7 +58,7 @@ void Home(Ctx& c) {
         float buf = a.perf.empty() ? 0 : a.perf.back().buffer_mb;
         u.Text({r1.x + 16, r1.y + 116, cw - 32, 20}, L"Buffer in RAM: " + std::to_wstring((int)(buf + 0.5f)) + L" MB", kSmall, u.th.sub);
         // recording
-        Rect r2 = Card(u, {x + cw + 16, y, cw, ch});
+        Rect r2 = Slot(1);
         u.Icon({r2.x + 16, r2.y + 16, 24, 24}, icon::Record, a.rec.Active() ? u.th.danger : u.th.accent);
         u.Text({r2.x + 48, r2.y + 16, cw - 64, 24}, L"Recording", kBodyBold, u.th.text);
         u.Text({r2.x + 16, r2.y + 54, cw - 32, 34}, a.rec.Active() ? FormatDuration(a.rec.Seconds()) : L"Ready", kBig, a.rec.Active() ? u.th.text : u.th.faint);
@@ -58,7 +71,7 @@ void Home(Ctx& c) {
                 a.rec.Paused() ? a.ResumeRecording() : a.PauseRecording();
         }
         // current game
-        Rect r3 = Card(u, {x + 2 * (cw + 16), y, cw, ch});
+        Rect r3 = Slot(2);
         u.Icon({r3.x + 16, r3.y + 16, 24, 24}, icon::Game, u.th.accent);
         u.Text({r3.x + 48, r3.y + 16, cw - 64, 24}, L"Current game", kBodyBold, u.th.text);
         u.Text({r3.x + 16, r3.y + 54, cw - 32, 34}, a.current_game.empty() ? L"None" : a.current_game, a.current_game.size() > 14 ? kHeading : kBig,
@@ -66,7 +79,7 @@ void Home(Ctx& c) {
         std::wstring mode = !a.engine_on ? L"Recorder off" : a.video.stats.game ? L"Game capture (straight from the game)" : L"Recording display " + std::to_wstring(a.s.monitor);
         u.Text({r3.x + 16, r3.y + 94, cw - 32, 40}, mode, kSmall, u.th.sub, kLeft, false, true);
         // storage
-        Rect r4 = Card(u, {x + 3 * (cw + 16), y, cw, ch});
+        Rect r4 = Slot(3);
         u.Icon({r4.x + 16, r4.y + 16, 24, 24}, icon::Storage, u.th.accent);
         u.Text({r4.x + 48, r4.y + 16, cw - 64, 24}, L"Storage", kBodyBold, u.th.text);
         uint64_t used = Library::Get().TotalBytes();
@@ -75,7 +88,21 @@ void Home(Ctx& c) {
         u.Text({r4.x + 16, r4.y + 54, cw - 32, 34}, FormatBytes(used), kBig, u.th.text);
         u.Text({r4.x + 16, r4.y + 92, cw - 32, 20}, FormatBytes(free_b.QuadPart) + L" free on the clips drive", kSmall, u.th.sub);
         u.Progress({r4.x + 16, r4.y + 122, cw - 32, 6}, total_b.QuadPart ? 1.f - (float)free_b.QuadPart / total_b.QuadPart : 0);
-        y += ch + 20;
+        if (hidden_now) u.PopClip();
+        if (n) y += ch + 20;
+        if (edit && n < 4) {   // add removed cards back
+            float bx = x;
+            for (int k = 0; k < 4; k++) if (!Widget(a.s, keys[k])) {
+                float bw = u.TextWidth(names[k], kBody) + 60;
+                if (u.Button(Ui::Id(keys[k], 62), {bx, y, bw, 36}, names[k], icon::Add)) {
+                    std::wstring& h = c.d.hidden_nav;
+                    for (size_t p; (p = h.find(std::wstring(L"w:") + keys[k])) != std::wstring::npos;) h.erase(p, 4);
+                    Commit(c);
+                }
+                bx += bw + 10;
+            }
+            y += 56;
+        }
     }
 
     // ---- recent clips ----

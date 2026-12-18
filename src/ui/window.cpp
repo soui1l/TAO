@@ -171,10 +171,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 
-// Appearance > Background > Picture: loaded only 64 px wide, so stretched over the window it is a soft frosted blur.
+// Appearance > Background > Picture: full detail (the user found the blurred version too soft); faint and dimmed.
 ID2D1Bitmap* BackgroundPicture(Ui& u, const std::wstring& path) {
     if (path.empty()) return nullptr;
-    if (path != g_bgpic_path) { g_bgpic_path = path; g_bgpic = u.LoadBitmap(path, 64); }
+    if (path != g_bgpic_path) { g_bgpic_path = path; g_bgpic = u.LoadBitmap(path, 1920); }
     return g_bgpic.Get();
 }
 ID2D1Bitmap* Logo(Ui& u) { if (!g_logo) g_logo = u.LoadBitmapRes(3); return g_logo.Get(); }
