@@ -42,6 +42,7 @@ ID2D1Bitmap* ImageFile(Ui& u, const std::wstring& path);  // a picture file (cac
 void ColorPickerOpen(Ui& u, std::wstring* hex, int* opacity);   // colour popover at the mouse (src/ui/colorpick.cpp); opacity 0-100 or nullptr
 bool ColorPicker(Ui& u);                                    // draw it after the page; true when the colour changed this frame
 void ColorPickerClose(Ui& u);
+void ClipName(Ui& u, Rect r, const ClipInfo& cl, Font f, bool hover);   // name + pencil; inline rename (src/ui/page_clips.cpp)
 ID2D1Bitmap* CatPhoto(Ui& u, int res);                    // 5: cat peeking over the clips card, 6: cat hanging from the top
 void DropBitmaps();                                       // window closing / device reset
 

@@ -148,6 +148,7 @@ public:
     struct ModalBox { std::wstring title, text, ok = L"OK", cancel = L"Cancel"; bool danger = false; std::function<void()> on_ok; };
     void ShowModal(ModalBox m) { modal_ = std::move(m); modal_open_ = true; }
     bool ModalOpen() const { return modal_open_; }
+    void FocusEnd(uint64_t id) { focus = id; caret_ = (size_t)-1; }   // focus a text box with the caret after its text
 
 private:
     void DrawPopups();

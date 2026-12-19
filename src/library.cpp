@@ -281,10 +281,14 @@ std::wstring Library::Rename(const std::wstring& path, const std::wstring& new_n
     std::lock_guard<std::mutex> l(m_);
     auto it = clips_.find(Lower(path));
     if (it != clips_.end()) { ClipInfo c = it->second; c.path = np; clips_.erase(it); clips_[Lower(np)] = c; }
+    bool moved = false;
     if (!old_thumb.empty()) {
         wchar_t n[32]; swprintf(n, 32, L"\\%016llx.v2.jpg", (unsigned long long)Fnv(Lower(np)));
-        MoveFileExW(old_thumb.c_str(), (thumbs_ + n).c_str(), MOVEFILE_REPLACE_EXISTING);
+        moved = MoveFileExW(old_thumb.c_str(), (thumbs_ + n).c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
     }
+    // No thumbnail yet (renamed before the worker got to it; it looks the clip up by its old name and skips it) or it
+    // couldn't move: make one for the new name.
+    if (!moved) Queue(np);
     dirty_ = true; version++;
     return np;
 }

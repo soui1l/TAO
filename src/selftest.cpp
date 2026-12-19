@@ -343,6 +343,15 @@ int SelfTest(App& a, const std::wstring& out) {
         ClipInfo r{};
         check(!np.empty() && L.Get(np, &r) && r.fav && r.tags == L"test, selftest" && !L.ThumbPath(np).empty(), "rename keeps favorite, tags, thumbnail", 0);
         check(L.Rename(np, L"bad:name").empty(), "rename rejects invalid file names", 0);
+        {   // renamed before its thumbnail was made: the new name still gets one
+            std::wstring fresh = T + L"tao_selftest_fresh.mp4";
+            CopyFileW(np.c_str(), fresh.c_str(), FALSE);
+            L.Import({fresh});
+            std::wstring fn = L.Rename(fresh, L"tao_selftest_fresh_renamed");
+            for (int i = 0; i < 150 && !fn.empty() && L.ThumbPath(fn).empty(); i++) Sleep(100);
+            check(!fn.empty() && !L.ThumbPath(fn).empty(), "a clip renamed before its thumbnail exists still gets one", 0);
+            if (!fn.empty()) DeleteFileW(fn.c_str());
+        }
         path = np.empty() ? path : np;
         LinkCommand(a, kCmdLibAdd, path + L"\nSelftest Game\n1.50;2.25;");   // how the recorder hands a clip to the window process
         ClipInfo h{};

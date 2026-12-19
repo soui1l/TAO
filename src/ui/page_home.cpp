@@ -134,7 +134,7 @@ void Home(Ctx& c) {
                              u.Icon({t.x + t.w / 2 - 22, t.y + t.h / 2 - 22, 44, 44}, cl.shot ? icon::Eye : icon::Play, Alpha(Hex(0xFFFFFF), k)); }
                 if (!cl.shot && cl.duration > 0) Pill(u, {t.R() - 58, t.B() - 28, 50, 20}, FormatDuration(cl.duration), Hex(0xFFFFFF));
                 if (cl.fav) u.Icon({t.x + 6, t.y + 6, 22, 22}, icon::StarFill, u.th.warn, kIconSmall);
-                u.Text({t.x + 2, t.B() + 6, t.w - 4, 20}, cl.Name(), kSmallBold, u.th.text);
+                ClipName(u, {t.x + 2, t.B() + 6, t.w - 4, 20}, cl, kSmallBold, hv);
                 u.Text({t.x + 2, t.B() + 24, t.w - 4, 18}, (cl.game.empty() ? L"" : cl.game + L" · ") + DateText(cl.mtime), kSmall, u.th.sub);
                 if (hv && u.pressed) PreviewOpen(cl.path);
                 if (hv && u.rpressed) ClipMenu(u, cl);

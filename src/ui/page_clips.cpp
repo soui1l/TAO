@@ -21,6 +21,10 @@ float g_press_x = 0, g_press_y = 0;
 std::wstring g_press_path;
 // dialogs
 enum Dlg { kNoDlg, kRename, kNewFolder } g_dlg = kNoDlg;
+// Inline rename: the clip's name turns into a text box (pencil, right-click > Rename, F2). Enter or clicking away saves,
+// Esc cancels. (No popup.)
+std::wstring g_ren_path, g_ren_text;
+void StartRename(Ui& u, const ClipInfo& c) { g_ren_path = c.path; g_ren_text = c.Name(); u.FocusEnd(Ui::Id(L"ren-in")); }
 std::wstring g_dlg_text, g_dlg_path;
 std::vector<std::wstring> g_dlg_paths;
 
@@ -93,9 +97,34 @@ void ClipMenu(Ui& u, const ClipInfo& c) {
     case 2: OpenWithShell(c.path); break;
     case 3: ShowInFolder(c.path); break;
     case 4: if (CopyFilesToClipboard(u.Hwnd(), sel)) u.Toast(L"Copied. Paste it into Discord, a chat or a folder."); break;
-    case 11: g_dlg = kRename; g_dlg_path = c.path; g_dlg_text = c.Name(); u.top_layer = 1; u.focus = Ui::Id(L"dlg-text"); break;
+    case 11: StartRename(u, c); break;
     case 13: ConfirmDelete(u, sel); break;
     }
+}
+
+// A clip's name with a pencil after it; while renaming, a text box in its place.
+void ClipName(Ui& u, Rect r, const ClipInfo& cl, Font f, bool hover) {
+    uint64_t id = Ui::Id(L"ren-in");
+    if (!g_ren_path.empty() && _wcsicmp(g_ren_path.c_str(), cl.path.c_str()) == 0) {
+        if (u.KeyPressed(VK_ESCAPE)) { g_ren_path.clear(); u.focus = 0; return; }
+        if (u.TextInput(id, {r.x - 6, r.y - 5, r.w + 12, r.h + 10}, &g_ren_text, L"Name", true)) {   // Enter or clicked away
+            if (g_ren_text != cl.Name()) {
+                std::wstring np = Library::Get().Rename(cl.path, g_ren_text);
+                if (np.empty()) { u.Toast(L"That name can't be used (it's empty, taken, or has \\ / : * ? \" < > |)", true); u.FocusEnd(id); return; }
+                if (g_selset.erase(cl.path)) g_selset.insert(np);
+            }
+            g_ren_path.clear();
+        }
+        return;
+    }
+    std::wstring name = cl.Name();
+    float tw = std::min(u.TextWidth(name, f), std::max(0.f, r.w - 28));
+    u.Text({r.x, r.y, tw + 2, r.h}, name, f, u.th.text);
+    Rect pen{r.x + tw + 6, r.y + (r.h - 22) / 2, 22, 22};
+    bool ph = u.Hover(pen);
+    if (ph) { u.hand = true; u.Tooltip(L"Rename"); u.Fill(pen, u.th.hover, 6); }
+    u.Icon(pen, icon::Edit, ph ? u.th.text : hover ? u.th.sub : u.th.faint, kIconSmall);   // a pencil
+    if (ph && u.pressed) StartRename(u, cl);
 }
 
 void ClipDialogs(Ui& u, Rect area) {
@@ -205,7 +234,7 @@ void Clips(Ctx& c) {
         if (u.ctrl && u.KeyPressed('A')) for (auto& cl : g_view) g_selset.insert(cl.path);
         if (u.KeyPressed(VK_DELETE) && !g_selset.empty()) ConfirmDelete(u, Selected());
         if (u.ctrl && u.KeyPressed('C') && !g_selset.empty()) { CopyFilesToClipboard(u.Hwnd(), Selected()); u.Toast(L"Copied"); }
-        if (u.KeyPressed(VK_F2) && g_selset.size() == 1) { ClipInfo ci; if (Library::Get().Get(*g_selset.begin(), &ci)) { g_dlg = kRename; g_dlg_path = ci.path; g_dlg_text = ci.Name(); u.top_layer = 1; } }
+        if (u.KeyPressed(VK_F2) && g_selset.size() == 1 && g_ren_path.empty()) { ClipInfo ci; if (Library::Get().Get(*g_selset.begin(), &ci)) StartRename(u, ci); }
         if (u.KeyPressed(VK_ESCAPE)) g_selset.clear();
     }
 
@@ -232,7 +261,7 @@ void Clips(Ctx& c) {
             else if (!g_selset.count(cl.path) || g_selset.size() == 1) { g_selset.clear(); g_selset.insert(cl.path); }
             g_last_click = i;
         }
-        if (u.released && g_press_path == cl.path && !u.ctrl && !u.shift && g_dlg == kNoDlg) PreviewOpen(cl.path);   // a click (not a drag): preview
+        if (u.released && g_press_path == cl.path && !u.ctrl && !u.shift && g_dlg == kNoDlg && g_ren_path.empty()) PreviewOpen(cl.path);   // a click (not a drag): preview
         if (u.rpressed) { if (!g_selset.count(cl.path)) { g_selset.clear(); g_selset.insert(cl.path); } ClipMenu(u, cl); }
         (void)r;
     };
@@ -271,7 +300,7 @@ void Clips(Ctx& c) {
                 u.Fill(play, Alpha(Hex(0), 0.5f * k), 24);
                 u.Icon(play, icon::Edit, Alpha(Hex(0xFFFFFF), k));
             }
-            u.Text({card.x + 12, t.B() + 8, card.w - 24, 20}, cl.Name(), kSmallBold, u.th.text);
+            ClipName(u, {card.x + 12, t.B() + 8, card.w - 24, 20}, cl, kSmallBold, u.Hover(card));
             std::wstring meta = (cl.game.empty() ? L"" : cl.game + L" · ") + DateText(cl.mtime);
             u.Text({card.x + 12, t.B() + 28, card.w - 24, 18}, meta, kSmall, u.th.sub);
             std::wstring meta2 = FormatBytes(cl.size);
@@ -297,7 +326,7 @@ void Clips(Ctx& c) {
             Rect t{r.x + 6, r.y + 5, 80, 46};
             u.Fill(t, u.th.card2, 6);
             if (ID2D1Bitmap* b = Thumb(u, cl.path)) u.Image(t, b, 1, true, 6);
-            u.Text({x + 100, r.y, w * 0.42f - 130, r.h}, cl.Name(), kBody, u.th.text);
+            ClipName(u, {x + 100, r.y, w * 0.42f - 130, r.h}, cl, kBody, u.Hover(r));
             if (cl.fav) u.Icon({x + w * 0.42f - 28, r.y, 22, r.h}, icon::StarFill, u.th.warn, kIconSmall);
             u.Text({cols_x[0], r.y, w * 0.15f, r.h}, cl.game.empty() ? L"-" : cl.game, kSmall, u.th.sub);
             u.Text({cols_x[1], r.y, w * 0.14f, r.h}, DateText(cl.mtime), kSmall, u.th.sub);
