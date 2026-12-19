@@ -24,7 +24,29 @@ std::wstring g_status;
 int g_xres = 0, g_xfps = 0, g_xq = 1, g_xcodec = 0, g_xrange = 0;
 bool g_xmix = true;
 std::shared_ptr<ExportJob> g_job;
-bool g_saving = false;   // g_job is a Save edits (adds the result to the library when done)
+bool g_saving = false;
+int g_compress = 0;              // g_job is a Compress: 1 first try, 2 the retry when the encoder overshot
+ExportSettings g_cx;
+const double kCompressBytes = 20e6;   // "under 20 MB"
+
+const SourceInfo& Info(const std::wstring& src);
+
+// Compress: the edited clip under 20 MB next to the original (never changed), added to the library.
+void StartCompress() {
+    const Segment& s0 = g_p.segs[0];
+    const SourceInfo& si = Info(s0.src);
+    D2D1_RECT_F sr; g_p.SourceRect(std::max(1, si.width), std::max(1, si.height), &sr);
+    double src_kbps = 0;
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (si.duration > 0 && GetFileAttributesExW(s0.src.c_str(), GetFileExInfoStandard, &fa))
+        src_kbps = (((uint64_t)fa.nFileSizeHigh << 32) | fa.nFileSizeLow) * 8.0 / si.duration / 1000;
+    g_cx = CompressSettings(g_p.Duration(), (int)(sr.right - sr.left) & ~1, (int)(sr.bottom - sr.top) & ~1, si.fps, src_kbps, kCompressBytes);
+    std::wstring base = s0.src.substr(0, s0.src.find_last_of(L'.'));
+    g_cx.path = base + L" 20MB.mp4";
+    for (int n = 2; GetFileAttributesW(g_cx.path.c_str()) != INVALID_FILE_ATTRIBUTES; n++) g_cx.path = base + L" 20MB " + std::to_wstring(n) + L".mp4";
+    g_compress = 1; g_saving = false;
+    g_job = StartExport(g_p, g_cx);
+}   // g_job is a Save edits (adds the result to the library when done)
 std::map<std::wstring, std::vector<ComPtr<ID2D1Bitmap1>>> g_film;   // timeline filmstrip bitmaps per source
 bool g_picking = false, g_pick_add = false, g_dirty = false;   // g_dirty: a slider changed the project; saved when the drag ends
 
@@ -123,6 +145,21 @@ void Editor(Ctx& c) {
         if (g_job->failed) u.Toast(L"Couldn't save the edits: " + g_job->error, true);
         else { Library::Get().Import({g_job->path}); u.Toast(L"Saved as " + g_job->path.substr(g_job->path.find_last_of(L'\\') + 1)); }
     }
+    if (g_compress && g_job && g_job->done) {   // Compress finished
+        WIN32_FILE_ATTRIBUTE_DATA fa{};
+        uint64_t sz = !g_job->failed && GetFileAttributesExW(g_job->path.c_str(), GetFileExInfoStandard, &fa) ? ((uint64_t)fa.nFileSizeHigh << 32) | fa.nFileSizeLow : 0;
+        if (g_job->failed) { g_compress = 0; u.Toast(L"Couldn't compress: " + g_job->error, true); }
+        else if (sz > kCompressBytes && g_compress == 1) {   // the encoder overshot: once more, a little smaller
+            g_cx.kbps = std::max(150, (int)(g_cx.kbps * kCompressBytes * 0.9 / sz));
+            g_compress = 2;
+            g_job = StartExport(g_p, g_cx);
+        } else {
+            g_compress = 0;
+            Library::Get().Import({g_job->path});
+            wchar_t mb[48]; swprintf(mb, 48, sz > kCompressBytes ? L"Still %.1f MB: " : L"Compressed to %.1f MB: ", sz / 1e6);
+            u.Toast(mb + g_job->path.substr(g_job->path.find_last_of(L'\\') + 1));
+        }
+    }
     if (u.released && g_dirty) { Changed(); g_dirty = false; }
     double dur = g_p.Duration(), t = g_player.Time();
     if (g_player.Playing()) u.RequestFrame(33);
@@ -143,7 +180,6 @@ void Editor(Ctx& c) {
     float x = c.r.x + 24, y = c.r.y + 18, w = c.r.w - 48;
     // ---- top bar ----
     std::wstring title = g_p.segs.size() == 1 ? g_p.segs[0].src.substr(g_p.segs[0].src.find_last_of(L'\\') + 1) : std::to_wstring(g_p.segs.size()) + L" clips";
-    u.Text({x, y, w - 600, 36}, title, kHeading, u.th.text);
     float bx = x + w;
     {   // Save edits: the edited clip as a new video next to the original (which is never changed), added to the library
         bool busy = g_job && !g_job->done;
@@ -159,16 +195,23 @@ void Editor(Ctx& c) {
             xs.path = base + L" edit.mp4";
             for (int n = 2; GetFileAttributesW(xs.path.c_str()) != INVALID_FILE_ATTRIBUTES; n++) xs.path = base + L" edit " + std::to_wstring(n) + L".mp4";
             g_job = StartExport(g_p, xs);   // source size and frame rate, automatic quality, one mixed sound track
-            g_saving = true;
+            g_saving = true; g_compress = 0;
         }
         if (busy) u.RequestFrame(200);
         bx = sb.x;
+    }
+    {   // Compress: under 20 MB for Discord
+        bool busy = g_job && !g_job->done;
+        bx -= 152;
+        std::wstring lbl = busy && g_compress ? L"Compressing " + std::to_wstring((int)(g_job->progress * 100)) + L"%" : L"Under 20 MB";
+        if (u.Button(Ui::Id(L"ed-compress"), {bx, y, 144, 36}, lbl, icon::Storage, false, !busy)) StartCompress();
     }
     bx -= 118; if (u.Button(Ui::Id(L"ed-export"), {bx, y, 110, 36}, L"Export", icon::Export)) g_tab = 4;
     bx -= 44; if (u.IconButton(Ui::Id(L"ed-redo"), {bx, y, 36, 36}, icon::Redo, L"Redo (Ctrl+Y)", false, !g_redo.empty())) { g_undo.push_back(g_p); g_p = g_redo.back(); g_redo.pop_back(); Changed(); }
     bx -= 40; if (u.IconButton(Ui::Id(L"ed-undo"), {bx, y, 36, 36}, icon::Undo, L"Undo (Ctrl+Z)", false, !g_undo.empty())) { g_redo.push_back(g_p); g_p = g_undo.back(); g_undo.pop_back(); Changed(); }
     bx -= 140; if (u.Button(Ui::Id(L"ed-add"), {bx, y, 132, 36}, L"Add clip", icon::Merge)) { g_picking = true; g_pick_add = true; }
     bx -= 140; if (u.Button(Ui::Id(L"ed-open"), {bx, y, 132, 36}, L"Other clip", icon::Open)) { g_player.Pause(); g_picking = true; g_pick_add = false; }
+    u.Text({x, y, std::max(40.f, bx - x - 12), 36}, title, kHeading, u.th.text);   // the name gets what the buttons leave
     y += 50;
 
     // ---- layout ----

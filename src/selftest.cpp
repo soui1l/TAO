@@ -213,6 +213,28 @@ int SelfTest(App& a, const std::wstring& out) {
         DeleteFileW(xs.path.c_str());
     }
 
+    // --- Compress: the plan for a long 1080p60 clip, then a real compress of the replay clip to a tight size ---
+    {
+        ExportSettings big = CompressSettings(60, 1920, 1080, 60, 20000, 20e6);
+        check(big.height == 720 && big.fps == 30 && big.kbps > 2000 && big.kbps < 2500, "compress plan: 60 s of 1080p60 -> 720p30 at ~2.3 Mbps for 20 MB", big.kbps);
+        ExportSettings small = CompressSettings(10, 1280, 720, 60, 3000, 20e6);
+        check(small.height == 0 && small.kbps <= 3150, "compress plan: a clip already under the limit keeps its size and quality", small.kbps);
+        double secs2 = 0; int fr2 = 0, as2 = 0;
+        if (SUCCEEDED(ProbeClip(path, &secs2, &fr2, &as2)) && secs2 > 1) {
+            Project p; p.segs.push_back({path, 0, secs2, 1});
+            const double limit = 1.0e6;   // 1 MB for ~5 s: forces real compression
+            ExportSettings xs = CompressSettings(secs2, 1280, 720, 60, 0, limit);
+            xs.path = T + L"tao_selftest_compress.mp4";
+            DeleteFileW(xs.path.c_str());
+            auto job = StartExport(p, xs);
+            for (int i = 0; i < 600 && !job->done; i++) Sleep(100);
+            WIN32_FILE_ATTRIBUTE_DATA fa{}; uint64_t sz = 0;
+            if (job->done && !job->failed && GetFileAttributesExW(xs.path.c_str(), GetFileExInfoStandard, &fa)) sz = ((uint64_t)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+            check(sz > 0 && sz <= limit, "compress: a real clip lands under the size limit (1 MB)", sz / 1e6);
+            DeleteFileW(xs.path.c_str());
+        }
+    }
+
     // --- system audio records other apps but not TAO's own sounds (clip sound, previews). 19 kHz: too high to hear ---
     if (a.s.system_audio && a.s.out_device.empty()) {
         std::wstring wav = T + L"tao_selftest_tone.wav";

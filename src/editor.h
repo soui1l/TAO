@@ -92,6 +92,10 @@ public:
     std::wstring path, name, error;
 };
 std::shared_ptr<ExportJob> StartExport(const Project& p, const ExportSettings& s);
+// Compress: settings that fit `dur` seconds under limit_bytes. Spends the whole budget: the highest bitrate that fits
+// (never more than the original had), and a smaller picture / frame rate only when that bitrate would look blocky.
+// cw x ch / fps: the shown size and frame rate; src_kbps: the original's bitrate (0 = unknown).
+ExportSettings CompressSettings(double dur, int cw, int ch, double fps, double src_kbps, double limit_bytes);
 std::vector<std::shared_ptr<ExportJob>> ExportJobs();
 // Audio peaks of a file for the timeline (one value per 10 ms, 0..1), computed once in the background; empty until ready.
 std::shared_ptr<const std::vector<float>> Waveform(const std::wstring& path);

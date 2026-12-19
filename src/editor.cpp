@@ -835,6 +835,26 @@ std::shared_ptr<const std::vector<float>> Waveform(const std::wstring& path) {
     return nullptr;
 }
 
+ExportSettings CompressSettings(double dur, int cw, int ch, double fps, double src_kbps, double limit_bytes) {
+    ExportSettings xs;
+    xs.codec = L"h264"; xs.mix_audio = true;   // what Discord and phones play
+    int sf = std::max(24, (int)std::lround(fps > 0 ? fps : 60));
+    int kbps = (int)(limit_bytes * 8 * 0.93 / std::max(0.5, dur) / 1000) - 160;   // 7% for the MP4 box + encoder overshoot; 160 kbps sound
+    if (src_kbps > 0) kbps = std::min(kbps, (int)(src_kbps * 1.05));                // already small: keep its quality, don't inflate
+    kbps = std::max(kbps, 200);
+    struct Step { int h, fps; } steps[] = {{ch, sf}, {std::min(ch, 1080), std::min(sf, 60)}, {std::min(ch, 720), std::min(sf, 60)},
+                                           {std::min(ch, 720), std::min(sf, 30)}, {std::min(ch, 480), std::min(sf, 30)}, {std::min(ch, 360), std::min(sf, 30)}};
+    Step pick = steps[5];
+    for (const Step& st : steps) {   // ~0.075 bits per pixel per frame: H.264 still looks clean there
+        double w = (double)st.h * cw / std::max(1, ch);
+        if (kbps * 1000.0 / (w * st.h * st.fps) >= 0.075) { pick = st; break; }
+    }
+    if (pick.h < ch) { xs.height = pick.h & ~1; xs.width = (int)((int64_t)xs.height * cw / std::max(1, ch)) & ~1; }
+    xs.fps = pick.fps < sf ? pick.fps : 0;
+    xs.kbps = kbps;
+    return xs;
+}
+
 // Filmstrip for the editor's timeline: 40 small frames spread over the clip, decoded once in the background.
 std::shared_ptr<const Film> Filmstrip(const std::wstring& path, double duration) {
     if (duration < 0.5) return nullptr;   // length not known yet (the editor is still loading): ask again next frame
