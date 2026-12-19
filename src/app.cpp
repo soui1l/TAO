@@ -631,8 +631,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         WNDCLASSW wc{}; wc.lpfnWndProc = AppProc; wc.hInstance = inst; wc.lpszClassName = L"TAO";
         RegisterClassW(&wc);
         app.hwnd = CreateWindowExW(0, L"TAO", L"TAO.shots", WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
-        std::wstring clip;
-        if (FindWindowW(L"TAO", inst_name)) {   // a recorder runs in this folder: test the way the window process works
+        std::wstring clip = argc > 3 ? argv[3] : L"";   // a given clip (e.g. a synthetic test video) instead of recording one
+        if (!clip.empty()) {
+        } else if (FindWindowW(L"TAO", inst_name)) {   // a recorder runs in this folder: test the way the window process works
             app.remote = true;
             Library::Get().suspended = true;      // the recorder owns library.db
             LinkInit(inst_name, false);
@@ -654,7 +655,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             if (FAILED(SaveClip(clip, app.video.track, app.audio, 5))) clip.clear();
         }
         RenderPageShots(argv[2], clip);
-        if (!clip.empty() && !app.remote) DeleteFileW(clip.c_str());
+        if (!clip.empty() && !app.remote && argc <= 3) DeleteFileW(clip.c_str());   // only the clip it recorded itself
         app.StopEngine();
         Library::Get().Flush();
         MFShutdown();

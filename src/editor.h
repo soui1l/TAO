@@ -95,6 +95,9 @@ std::shared_ptr<ExportJob> StartExport(const Project& p, const ExportSettings& s
 std::vector<std::shared_ptr<ExportJob>> ExportJobs();
 // Audio peaks of a file for the timeline (one value per 10 ms, 0..1), computed once in the background; empty until ready.
 std::shared_ptr<const std::vector<float>> Waveform(const std::wstring& path);
+// Timeline filmstrip: small BGRA frames spread evenly over the clip (empty = that frame failed). nullptr until decoded.
+struct Film { int w = 0, h = 0; std::vector<std::vector<uint8_t>> frames; };
+std::shared_ptr<const Film> Filmstrip(const std::wstring& path, double duration);
 // Save/load a project next to the app's data (keyed by the first clip), so edits survive closing TAO.
 void SaveProject(const Project& p, const std::wstring& key);
 bool LoadProject(const std::wstring& key, Project* p);

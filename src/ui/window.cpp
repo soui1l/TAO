@@ -820,7 +820,7 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
     for (int p = 0; p < page::kPageCount; p++) {
         g_page = (page::Page)p;
         if (p == page::kEditor && !clip.empty()) page::EditorOpen(clip);
-        shoot(L"page" + std::to_wstring(p) + L"_" + page::Nav()[p].key, p == page::kEditor ? 25 : 12);
+        shoot(L"page" + std::to_wstring(p) + L"_" + page::Nav()[p].key, p == page::kEditor ? 90 : 12);
         if (p == page::kEditor && !clip.empty())
             for (int t = 1; t < 5; t++) { page::EditorSetTab(t); shoot(L"editor_tab" + std::to_wstring(t), 6); }
         if (p == page::kSettings)

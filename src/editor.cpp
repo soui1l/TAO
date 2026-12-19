@@ -835,6 +835,49 @@ std::shared_ptr<const std::vector<float>> Waveform(const std::wstring& path) {
     return nullptr;
 }
 
+// Filmstrip for the editor's timeline: 40 small frames spread over the clip, decoded once in the background.
+std::shared_ptr<const Film> Filmstrip(const std::wstring& path, double duration) {
+    if (duration < 0.5) return nullptr;   // length not known yet (the editor is still loading): ask again next frame
+    static std::mutex m;
+    static std::map<std::wstring, std::shared_ptr<const Film>> cache;
+    static std::map<std::wstring, bool> busy;
+    std::lock_guard<std::mutex> l(m);
+    auto it = cache.find(path);
+    if (it != cache.end()) return it->second;
+    if (!busy[path]) {
+        busy[path] = true;
+        std::thread([path, duration] {
+            CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            auto f = std::make_shared<Film>();
+            struct { double duration; } si{duration};   // the editor already knows the length
+            VReader rd;
+            const int kFrames = 40;
+            if (si.duration > 0 && rd.Open(path, 192)) {
+                std::vector<uint8_t> px;
+                int step = 0, sw0 = 0;
+                for (int k = 0; k < kFrames; k++) {
+                    bool ok = rd.At((k + 0.5) * si.duration / kFrames, &px);
+                    int sw = rd.W(), sh = rd.H();
+                    if (ok && !step) { sw0 = sw; step = std::max(1, sw / 192); f->w = sw / step; f->h = sh / step; }
+                    if (!ok || sw != sw0 || px.size() < (size_t)sw * sh * 4) { f->frames.emplace_back(); continue; }
+                    std::vector<uint8_t> small((size_t)f->w * f->h * 4);   // every step-th pixel: plenty for a thumbnail
+                    for (int y = 0; y < f->h; y++)
+                        for (int x = 0; x < f->w; x++) memcpy(&small[((size_t)y * f->w + x) * 4], &px[((size_t)y * step * sw + (size_t)x * step) * 4], 4);
+                    f->frames.push_back(std::move(small));
+                }
+            }
+            int good = 0; for (auto& fr : f->frames) good += !fr.empty();
+            Log("filmstrip: %d of %zu frames, %dx%d, source %.1f s", good, f->frames.size(), f->w, f->h, si.duration);
+            CoUninitialize();
+            std::lock_guard<std::mutex> l2(m);
+            cache[path] = f;
+            if (AppReady()) TheApp().RunOnMain([] { MainWindowRefresh(); });
+        }).detach();
+    }
+    return nullptr;
+}
+
 // ============================================================ project files (cache\projects\<hash>.txt)
 
 namespace {

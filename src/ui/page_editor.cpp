@@ -24,6 +24,8 @@ std::wstring g_status;
 int g_xres = 0, g_xfps = 0, g_xq = 1, g_xcodec = 0, g_xrange = 0;
 bool g_xmix = true;
 std::shared_ptr<ExportJob> g_job;
+bool g_saving = false;   // g_job is a Save edits (adds the result to the library when done)
+std::map<std::wstring, std::vector<ComPtr<ID2D1Bitmap1>>> g_film;   // timeline filmstrip bitmaps per source
 bool g_picking = false, g_pick_add = false, g_dirty = false;   // g_dirty: a slider changed the project; saved when the drag ends
 
 const SourceInfo& Info(const std::wstring& src) {
@@ -108,7 +110,7 @@ void Picker(Ctx& c, Rect area) {
 }  // namespace
 
 void EditorOpen(const std::wstring& clip) { Load(clip); g_picking = false; }
-void EditorRelease() { g_player.Close(); g_ba.Reset(); g_bb.Reset(); }
+void EditorRelease() { g_player.Close(); g_ba.Reset(); g_bb.Reset(); g_film.clear(); }
 void EditorSetTab(int tab) { g_tab = tab; }
 bool ExportRunning() { return g_job && !g_job->done; }
 
@@ -116,6 +118,11 @@ void Editor(Ctx& c) {
     Ui& u = c.u;
     if (g_p.segs.empty() || g_picking) { Picker(c, c.r); return; }
     UploadFrames(u);
+    if (g_saving && g_job && g_job->done) {   // Save edits finished
+        g_saving = false;
+        if (g_job->failed) u.Toast(L"Couldn't save the edits: " + g_job->error, true);
+        else { Library::Get().Import({g_job->path}); u.Toast(L"Saved as " + g_job->path.substr(g_job->path.find_last_of(L'\\') + 1)); }
+    }
     if (u.released && g_dirty) { Changed(); g_dirty = false; }
     double dur = g_p.Duration(), t = g_player.Time();
     if (g_player.Playing()) u.RequestFrame(33);
@@ -138,7 +145,26 @@ void Editor(Ctx& c) {
     std::wstring title = g_p.segs.size() == 1 ? g_p.segs[0].src.substr(g_p.segs[0].src.find_last_of(L'\\') + 1) : std::to_wstring(g_p.segs.size()) + L" clips";
     u.Text({x, y, w - 600, 36}, title, kHeading, u.th.text);
     float bx = x + w;
-    bx -= 130; if (u.Button(Ui::Id(L"ed-export"), {bx, y, 130, 36}, L"Export", icon::Export, true)) g_tab = 4;
+    {   // Save edits: the edited clip as a new video next to the original (which is never changed), added to the library
+        bool busy = g_job && !g_job->done;
+        Rect sb{bx - 150, y, 150, 36};
+        bool hv = u.Hover(sb) && !busy;
+        if (hv) u.hand = true;
+        u.Fill(sb, busy ? Hex(0x7E9A3C) : hv ? Hex(0xC8F264) : Hex(0xB4E847), 10);
+        u.Icon({sb.x + 12, sb.y, 22, sb.h}, icon::Save, Hex(0x111214), kIconSmall);
+        u.Text({sb.x + 40, sb.y, sb.w - 46, sb.h}, busy && g_saving ? L"Saving " + std::to_wstring((int)(g_job->progress * 100)) + L"%" : L"Save edits", kBodyBold, Hex(0x111214));
+        if (hv && u.pressed) {
+            std::wstring base = g_p.segs[0].src.substr(0, g_p.segs[0].src.find_last_of(L'.'));
+            ExportSettings xs;
+            xs.path = base + L" edit.mp4";
+            for (int n = 2; GetFileAttributesW(xs.path.c_str()) != INVALID_FILE_ATTRIBUTES; n++) xs.path = base + L" edit " + std::to_wstring(n) + L".mp4";
+            g_job = StartExport(g_p, xs);   // source size and frame rate, automatic quality, one mixed sound track
+            g_saving = true;
+        }
+        if (busy) u.RequestFrame(200);
+        bx = sb.x;
+    }
+    bx -= 118; if (u.Button(Ui::Id(L"ed-export"), {bx, y, 110, 36}, L"Export", icon::Export)) g_tab = 4;
     bx -= 44; if (u.IconButton(Ui::Id(L"ed-redo"), {bx, y, 36, 36}, icon::Redo, L"Redo (Ctrl+Y)", false, !g_redo.empty())) { g_undo.push_back(g_p); g_p = g_redo.back(); g_redo.pop_back(); Changed(); }
     bx -= 40; if (u.IconButton(Ui::Id(L"ed-undo"), {bx, y, 36, 36}, icon::Undo, L"Undo (Ctrl+Z)", false, !g_undo.empty())) { g_redo.push_back(g_p); g_p = g_undo.back(); g_undo.pop_back(); Changed(); }
     bx -= 140; if (u.Button(Ui::Id(L"ed-add"), {bx, y, 132, 36}, L"Add clip", icon::Merge)) { g_picking = true; g_pick_add = true; }
@@ -227,79 +253,110 @@ void Editor(Ctx& c) {
         rx -= bw; if (action(L"ed-mark", rx, L"Bookmark", icon::Bookmark, L"Add a bookmark here", true)) { Edit(); g_p.marks.push_back(t); Changed(); }
     }
 
-    // ---- timeline ----
+    // ---- timeline: a filmstrip of the clip; the part you keep sits in a white frame with a handle at each end ----
     Card(u, tl);
-    float lx = tl.x + 12, lw = tl.w - 24;
-    double view_dur = g_zoom > 0 ? lw / g_zoom : dur;
+    const Segment& s1 = g_p.segs[0];
+    double srcdur = Info(s1.src).duration > 0 ? Info(s1.src).duration : s1.out;   // some files don't state their length
+    bool whole = g_p.segs.size() == 1 && srcdur > 0;   // one clip: show all of it, the trimmed-off ends dimmed
+    double full = whole ? srcdur : dur;                  // what the timeline spans
+    auto P2V = [&](double p) { return whole ? s1.in + p * s1.speed : p; };   // project time -> timeline time
+    auto V2P = [&](double v) { return whole ? (v - s1.in) / s1.speed : v; };
+    float lx = tl.x + 18, lw = tl.w - 36;
+    double view_dur = g_zoom > 0 ? lw / g_zoom : full;
     float pps = (float)(lw / std::max(0.1, view_dur));
-    g_scroll = std::clamp(g_scroll, 0.0, std::max(0.0, dur - view_dur));
+    g_scroll = std::clamp(g_scroll, 0.0, std::max(0.0, full - view_dur));
     auto X = [&](double tt) { return lx + (float)((tt - g_scroll) * pps); };
     auto T = [&](float px) { return g_scroll + (px - lx) / pps; };
     if (u.Hover(tl) && u.wheel != 0) {
-        if (u.ctrl) { double at = T(u.mx); g_zoom = std::clamp((g_zoom > 0 ? g_zoom : pps) * (u.wheel > 0 ? 1.25f : 0.8f), (float)(lw / std::max(0.5, dur)), 2000.f); pps = g_zoom; g_scroll = at - (u.mx - lx) / pps; }
+        if (u.ctrl) { double at = T(u.mx); g_zoom = std::clamp((g_zoom > 0 ? g_zoom : pps) * (u.wheel > 0 ? 1.25f : 0.8f), (float)(lw / std::max(0.5, full)), 2000.f); pps = g_zoom; g_scroll = at - (u.mx - lx) / pps; }
         else g_scroll -= u.wheel * view_dur * 0.1;
     }
     u.PushClip(tl.Inset(2));
-    // ruler
-    float ry = tl.y + 8;
-    double step = view_dur > 120 ? 30 : view_dur > 60 ? 10 : view_dur > 20 ? 5 : view_dur > 8 ? 1 : 0.5;
-    for (double s = std::floor(g_scroll / step) * step; s <= g_scroll + view_dur; s += step) {
+    // ruler: times over the big ticks, small ticks between
+    float ry = tl.y + 10;
+    double step = view_dur > 120 ? 30 : view_dur > 60 ? 10 : view_dur > 20 ? 5 : view_dur > 8 ? 2 : 1;
+    for (double s = std::floor(g_scroll / step) * step; s <= g_scroll + view_dur + step; s += step) {
         float px = X(s);
-        u.Line(px, ry + 14, px, ry + 22, u.th.faint);
-        wchar_t lbl[24];
-        if (step < 1) swprintf(lbl, 24, L"%d:%04.1f", (int)(s / 60), std::fmod(s, 60.0)); else wcscpy(lbl, FormatDuration(s).c_str());
-        u.Text({px + 3, ry, 60, 16}, lbl, kSmall, u.th.faint);
+        u.Text({px - 30, ry, 60, 16}, FormatDuration(s), kSmall, u.th.sub, kCenter);
+        u.Line(px, ry + 22, px, ry + 32, u.th.faint, 1.5f);
+        for (int k = 1; k < 4; k++) { float mx = X(s + step * k / 4); u.Line(mx, ry + 27, mx, ry + 32, Alpha(u.th.faint, 0.6f)); }
     }
-    if (u.Hover({tl.x, ry, tl.w, 26}) && u.pressed) { g_drag = kPlayhead; g_player.Pause(); }
-    // video track
-    float vy = ry + 30, vh = 74;
-    for (size_t i = 0; i < g_p.segs.size(); i++) {
-        auto& sg = g_p.segs[i];
-        double st = g_p.SegStart(i), sd = g_p.SegDur(i);
-        Rect r{X(st), vy, (float)(sd * pps) - 2, vh};
-        bool sel = (int)i == g_sel, hv = u.Hover(r);
-        u.Fill(r, sel ? Alpha(u.th.accent, 0.35f) : Alpha(u.th.accent, hv ? 0.22f : 0.16f), 10);
-        if (sel) u.Stroke(r, u.th.accent, 10, 2);
-        // waveform
-        if (auto wf = Waveform(sg.src)) {
-            std::vector<D2D1_POINT_2F> top;
-            int n = (int)std::min<float>(r.w / 2, 600);
-            for (int k = 0; k <= n; k++) {
-                double srt = sg.in + (sg.out - sg.in) * k / std::max(1, n);
-                size_t idx = std::min(wf->size() - 1, (size_t)(srt * 100));
-                float v = wf->empty() ? 0 : (*wf)[idx];
-                top.push_back({r.x + r.w * k / std::max(1, n), r.B() - 6 - v * (vh * 0.5f)});
+    if (u.Hover({tl.x, ry, tl.w, 34}) && u.pressed) { g_drag = kPlayhead; g_player.Pause(); }
+    float vy = ry + 42, vh = 62;
+    auto strip = [&](Rect r, const std::wstring& src, double a, double b) {   // src's frames from a to b seconds, tiled over r
+        double fd = std::max(0.01, Info(src).duration > 0 ? Info(src).duration : b);
+        auto it = g_film.find(src);
+        if (it == g_film.end())
+            if (auto f = Filmstrip(src, fd)) {
+                auto& v = g_film[src];
+                for (auto& px : f->frames) v.push_back(px.empty() ? nullptr : u.BitmapFromPixels(px.data(), f->w, f->h, f->w * 4));
+                it = g_film.find(src);
             }
-            u.Polyline(top, Alpha(u.th.text, 0.5f), 1, true, r.B() - 6);
+        u.Fill(r, u.th.card2, 8);
+        if (it == g_film.end() || it->second.empty()) return;
+        int n = (int)it->second.size();
+        float tw = vh * 16 / 9.f;
+        u.PushClip(r);
+        for (float xx = r.x; xx < r.R(); xx += tw) {
+            double tt = a + (b - a) * ((xx + tw / 2 - r.x) / std::max(1.f, r.w));
+            int k = std::clamp((int)(tt / fd * n), 0, n - 1);
+            if (it->second[k]) u.Image({xx, r.y, tw, r.h}, it->second[k].Get(), 1, true);
         }
-        std::wstring nm = sg.src.substr(sg.src.find_last_of(L'\\') + 1);
-        if (sg.speed != 1) { wchar_t b[24]; swprintf(b, 24, L"  %.2gx", sg.speed); nm += b; }
-        u.Text({r.x + 16, r.y + 4, r.w - 32, 18}, nm, kSmallBold, u.th.text);
-        // trim handles: drag either end to change the clip's length
-        Rect le{r.x, r.y, 14, r.h}, re{r.R() - 14, r.y, 14, r.h};
-        if (sel || hv)
-            for (Rect h : {le, re}) {
-                bool on = h.Has(u.mx, u.my) || (sel && ((g_drag == kTrimL && h.x == le.x) || (g_drag == kTrimR && h.x == re.x)));
-                if (on) u.hand = true;
-                Rect bar{h.x + (h.x == le.x ? 2.f : 4.f), r.y + 2, 8, r.h - 4};
-                u.Fill(bar, Alpha(Hex(0xFFFFFF), on ? 0.95f : sel ? 0.75f : 0.45f), 4);
-                for (int k = -1; k <= 1; k++) u.Line(bar.x + 2, r.y + r.h / 2 + k * 5.f, bar.R() - 2, r.y + r.h / 2 + k * 5.f, Alpha(u.th.side, 0.8f), 1.2f);
+        u.PopClip();
+    };
+    auto frame = [&](Rect r, float k, bool l_on, bool r_on) {   // white frame, thick handle bars with a grip line
+        u.Stroke({r.x - 2, r.y - 3, r.w + 4, r.h + 6}, Alpha(Hex(0xFFFFFF), k), 9, 4);
+        for (int side = 0; side < 2; side++) {
+            Rect h{side ? r.R() - 10 : r.x - 2, r.y - 3, 12, r.h + 6};
+            u.Fill(h, Alpha(Hex(0xFFFFFF), (side ? r_on : l_on) ? 1.f : k), 5);
+            u.Line(h.x + 6, h.y + h.h / 2 - 7, h.x + 6, h.y + h.h / 2 + 7, Hex(0x18181B), 2);
+        }
+    };
+    auto handles = [&](Rect r, Rect* le, Rect* re) { *le = {r.x - 12, r.y - 4, 22, r.h + 8}; *re = {r.R() - 10, r.y - 4, 22, r.h + 8}; };
+    if (whole) {
+        Rect all{X(0), vy, (float)(srcdur * pps), vh}, keep{X(s1.in), vy, (float)((s1.out - s1.in) * pps), vh};
+        strip(all, s1.src, 0, srcdur);
+        u.Fill({all.x, vy, keep.x - all.x, vh}, Hex(0, 0.62f));   // trimmed off: dimmed, drag a handle back over it to keep it
+        u.Fill({keep.R(), vy, all.R() - keep.R(), vh}, Hex(0, 0.62f));
+        Rect le, re; handles(keep, &le, &re);
+        bool lh = u.Hover(le) || g_drag == kTrimL, rh = u.Hover(re) || g_drag == kTrimR;
+        if (lh || rh) u.hand = true;
+        frame(keep, 1.f, lh, rh);
+        if (u.pressed && g_drag == kNone) {
+            g_sel = 0;
+            if (u.Hover(le)) { Edit(); g_drag = kTrimL; }
+            else if (u.Hover(re)) { Edit(); g_drag = kTrimR; }
+            else if (u.Hover(all)) { g_drag = kPlayhead; g_player.Pause(); }
+        }
+    } else {
+        for (size_t i = 0; i < g_p.segs.size(); i++) {
+            auto& sg = g_p.segs[i];
+            Rect r{X(g_p.SegStart(i)) + 3, vy, (float)(g_p.SegDur(i) * pps) - 6, vh};
+            strip(r, sg.src, sg.in, sg.out);
+            bool sel = (int)i == g_sel, hv = u.Hover(r);
+            Rect le, re; handles(r, &le, &re);
+            bool lh = sel && (u.Hover(le) || g_drag == kTrimL), rh = sel && (u.Hover(re) || g_drag == kTrimR);
+            if (lh || rh) u.hand = true;
+            frame(r, sel ? 1.f : hv ? 0.5f : 0.22f, lh, rh);
+            if (sg.speed != 1) { wchar_t b2[24]; swprintf(b2, 24, L"%.2gx", sg.speed); Pill(u, {r.x + 14, r.y + 6, 44, 20}, b2, Hex(0xFFFFFF)); }
+            if ((hv || u.Hover(le) || u.Hover(re)) && u.pressed && g_drag == kNone) {
+                bool was = sel;
+                g_sel = (int)i; g_text = -1;
+                if (was && u.Hover(le)) { Edit(); g_drag = kTrimL; g_drag_v0 = sg.in; g_drag_t0 = T(u.mx); }
+                else if (was && u.Hover(re)) { Edit(); g_drag = kTrimR; g_drag_v0 = sg.out; g_drag_t0 = T(u.mx); }
+                else { g_drag = kPlayhead; g_player.Pause(); }
             }
-        if (hv && u.pressed && g_drag == kNone) {
-            g_sel = (int)i; g_text = -1;
-            if (le.Has(u.mx, u.my)) { Edit(); g_drag = kTrimL; g_drag_v0 = sg.in; g_drag_t0 = T(u.mx); }
-            else if (re.Has(u.mx, u.my)) { Edit(); g_drag = kTrimR; g_drag_v0 = sg.out; g_drag_t0 = T(u.mx); }
-            else { g_drag = kPlayhead; g_player.Pause(); }
         }
     }
     // text track
-    float ty = vy + vh + 8, th = 30;
+    float ty = vy + vh + 10, th = 28;
     for (size_t i = 0; i < g_p.texts.size(); i++) {
         auto& tx = g_p.texts[i];
-        Rect r{X(tx.start), ty, (float)((tx.end - tx.start) * pps), th};
+        float x0 = X(P2V(tx.start)), x1 = X(P2V(tx.end));
+        Rect r{x0, ty, x1 - x0, th};
         bool sel = (int)i == g_text;
-        u.Fill(r, Alpha(u.th.warn, sel ? 0.4f : 0.22f), 5);
-        if (sel) u.Stroke(r, u.th.warn, 5, 1.5f);
+        u.Fill(r, Alpha(u.th.warn, sel ? 0.4f : 0.22f), 6);
+        if (sel) u.Stroke(r, u.th.warn, 6, 1.5f);
         u.Icon({r.x + 2, r.y, 20, r.h}, icon::Text, u.th.text, kIconSmall);
         u.Text({r.x + 22, r.y, r.w - 26, r.h}, tx.text, kSmall, u.th.text);
         if (u.Hover(r) && u.pressed && g_drag == kNone) {
@@ -309,23 +366,30 @@ void Editor(Ctx& c) {
         }
     }
     // bookmarks
-    for (double m : g_p.marks) { float px = X(m); u.Line(px, vy - 4, px, ty + th, Alpha(u.th.ok, 0.9f), 1.5f); u.Icon({px - 8, ry - 2, 16, 16}, icon::Bookmark, u.th.ok, kIconSmall); }
-    // playhead
-    float phx = X(t);
-    u.Line(phx, ry, phx, tl.B() - 6, Hex(0xFFFFFF), 2);
-    u.Fill({phx - 6, ry, 12, 10}, Hex(0xFFFFFF), 3);
+    for (double m : g_p.marks) { float px = X(P2V(m)); u.Line(px, vy - 4, px, ty + th, Alpha(u.th.ok, 0.9f), 1.5f); u.Icon({px - 8, ry + 18, 16, 16}, icon::Bookmark, u.th.ok, kIconSmall); }
+    // playhead: lime, with a knob on the ruler
+    float phx = X(P2V(t));
+    const Color lime = Hex(0xB4E847);
+    u.Line(phx, ry + 20, phx, vy + vh + 4, lime, 2);
+    u.Circle(phx, ry + 20, 6, lime);
     u.PopClip();
     // drags
     if (g_drag != kNone && !u.down) {
         if (g_drag == kTrimL || g_drag == kTrimR || g_drag == kTextL || g_drag == kTextR || g_drag == kTextMove || g_drag == kPreviewText) Changed();
         g_drag = kNone;
     }
-    if (g_drag == kPlayhead && u.down) g_player.Seek(std::clamp(T(u.mx), 0.0, dur));
-    if ((g_drag == kTrimL || g_drag == kTrimR) && u.down && g_sel >= 0) {
+    if (g_drag == kPlayhead && u.down) g_player.Seek(std::clamp(V2P(T(u.mx)), 0.0, dur));
+    if ((g_drag == kTrimL || g_drag == kTrimR) && u.down && g_sel >= 0 && g_sel < (int)g_p.segs.size()) {
         auto& sg = g_p.segs[g_sel];
-        double delta = (T(u.mx) - g_drag_t0) * sg.speed, srcdur = Info(sg.src).duration;
-        if (g_drag == kTrimL) sg.in = std::clamp(g_drag_v0 + delta, 0.0, sg.out - 0.1);
-        else sg.out = std::clamp(g_drag_v0 + delta, sg.in + 0.1, srcdur > 0 ? srcdur : sg.out + 1);
+        double sd = Info(sg.src).duration > 0 ? Info(sg.src).duration : (whole ? srcdur : 0);
+        if (whole) {   // the timeline is the clip itself: the handle goes where the mouse is
+            if (g_drag == kTrimL) sg.in = std::clamp(T(u.mx), 0.0, sg.out - 0.1);
+            else sg.out = std::clamp(T(u.mx), sg.in + 0.1, sd);
+        } else {
+            double delta = (T(u.mx) - g_drag_t0) * sg.speed;
+            if (g_drag == kTrimL) sg.in = std::clamp(g_drag_v0 + delta, 0.0, sg.out - 0.1);
+            else sg.out = std::clamp(g_drag_v0 + delta, sg.in + 0.1, sd > 0 ? sd : sg.out + 1);
+        }
         g_player.SetProject(g_p);
         wchar_t b[32]; double len = g_p.SegDur(g_sel);
         swprintf(b, 32, L"%d:%04.1f", (int)(len / 60), std::fmod(len, 60.0));
@@ -334,13 +398,13 @@ void Editor(Ctx& c) {
     }
     if ((g_drag == kTextMove || g_drag == kTextL || g_drag == kTextR) && u.down && g_text >= 0 && g_text < (int)g_p.texts.size()) {
         auto& tx = g_p.texts[g_text];
-        double d = T(u.mx) - g_drag_t0;
+        double d = V2P(T(u.mx)) - V2P(g_drag_t0);
         if (g_drag == kTextMove) { double len = g_drag_v1 - g_drag_v0; tx.start = std::clamp(g_drag_v0 + d, 0.0, std::max(0.0, dur - len)); tx.end = tx.start + len; }
         else if (g_drag == kTextL) tx.start = std::clamp(g_drag_v0 + d, 0.0, tx.end - 0.2);
         else tx.end = std::clamp(g_drag_v1 + d, tx.start + 0.2, dur);
         g_player.SetProject(g_p);
     }
-    u.Text({tl.R() - 330, tl.B() - 22, 320, 18}, L"Ctrl + wheel to zoom, wheel to scroll, drag clip edges to trim", kSmall, u.th.faint, kRight);
+    u.Text({tl.R() - 380, tl.B() - 22, 370, 18}, L"Drag the white handles to trim  ·  Ctrl + wheel to zoom", kSmall, u.th.faint, kRight);
 
     // ---- tool panel ----
     Card(u, panel);
