@@ -72,11 +72,20 @@ VideoEngine::~VideoEngine() = default;
 
 void VideoEngine::Stop() {
     run_ = false;
+    // A stop that never ends freezes tao's recorder (hotkeys, status, settings): if it's slow, write down where it is.
+    auto phase = phase_;
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    std::thread([phase, done] {
+        for (int i = 0; i < 50 && !*done; i++) Sleep(100);
+        if (!*done) Log("capture stop is slow (5 s): the capture thread is at \"%s\"", phase->load());
+    }).detach();
     if (th_.joinable()) th_.join();
+    *phase_ = "stopping the encoder";
     wgc_.reset();
     CloseGame(false);
     if (mft_) { mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0); mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0); }
     if (auto sh = ComPtr<IMFShutdown>(); mft_ && SUCCEEDED(mft_.As(&sh))) sh->Shutdown();
+    *done = true;
 }
 
 static std::atomic<int64_t> g_recorder_gpu{0};   // LUID of the recorder's adapter (0 = recorder not running)
@@ -513,6 +522,7 @@ void VideoEngine::Loop() {
     int64_t n = 0, last_poll = 0, fps_t = t0, fps_frames = 0, fps_presents = -1;
     bool have_frame = false;
     while (run_) {
+        *phase_ = "waiting for the next frame";
         int64_t next = t0 + n * period, now = Now100ns();
         if (next > now) {
             LARGE_INTEGER due; due.QuadPart = -(next - now);
@@ -522,12 +532,13 @@ void VideoEngine::Loop() {
         now = Now100ns();
         if (int64_t late = (now - next) / period; late > 0) { stats.dropped += late; stats.late += late; n += late; }  // missed ticks
 
-        if (now - last_poll >= 10000000) { last_poll = now; PollGame(); PollWindow(); }
+        if (now - last_poll >= 10000000) { last_poll = now; *phase_ = "looking for the game/window"; PollGame(); PollWindow(); }
         if (game_sh_ && GameFrame()) have_frame = true;
 
         // Window source (Recording > Source > Window)
         if (wgc_ && !game_active_) {
             UINT cw = 0, ch = 0;
+            *phase_ = "window capture frame";
             if (ID3D11Texture2D* tex = NextWindowFrame(wgc_.get(), &cw, &ch)) {
                 if (cw != win_w_ || ch != win_h_ || !win_.vp) {
                     if (SUCCEEDED(MakeProc(cw, ch, 0, win_))) { win_w_ = cw; win_h_ = ch; }
@@ -550,6 +561,7 @@ void VideoEngine::Loop() {
 
         // Screen source. Grab whatever the desktop looks like *now*; DDA accumulates updates so nothing is lost by not polling.
         DXGI_OUTDUPL_FRAME_INFO fi; ComPtr<IDXGIResource> res;
+        *phase_ = "desktop frame";
         HRESULT hr = game_active_ || wgc_ ? DXGI_ERROR_WAIT_TIMEOUT : dup_ ? dup_->AcquireNextFrame(0, &fi, &res) : DXGI_ERROR_ACCESS_LOST;
         if (SUCCEEDED(hr)) {
             fps_frames += fi.AccumulatedFrames;
@@ -582,6 +594,7 @@ void VideoEngine::Loop() {
         }
         // A static screen sends no new frames: answer a pending screenshot from GDI (exact, since nothing moves).
         if (int64_t ss = shot_since_; ss && Now100ns() - ss > 4000000) ShotFromGdi();
+        *phase_ = "encoder";
         if (!sync_) DrainEncoder();
         if (have_frame && !paused_) {
             if (want_key_.exchange(false) && api_) {
@@ -603,7 +616,9 @@ void VideoEngine::Loop() {
         n++;
     }
     CloseHandle(timer);
+    *phase_ = "closing the window capture";
     wgc_.reset();   // WinRT objects belong to this thread's apartment
+    *phase_ = "capture thread ended";
     CoUninitialize();
 }
 

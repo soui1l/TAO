@@ -134,9 +134,19 @@ HRESULT App::StartEngine() {
 void App::StopEngine() {
     if (rec.Active()) StopRecording(false);
     if (!engine_on) return;
+    // A restart that hangs freezes the recorder: if it's slow, the log says at which step.
+    auto step = std::make_shared<std::atomic<const char*>>("waiting for a clip to finish saving");
+    std::thread([step] {
+        for (int i = 0; i < 80 && *step; i++) Sleep(100);
+        if (const char* s = *step) Log("engine stop is slow (8 s): %s", s);
+    }).detach();
     while (saving) Sleep(10);  // never cut a clip in half
+    *step = "stopping the audio";
     game_audio.reset(); discord_audio.reset();
-    sys.Stop(); mic.Stop(); video.Stop();
+    sys.Stop(); mic.Stop();
+    *step = "stopping the video";
+    video.Stop();
+    *step = nullptr;
     // fresh objects: the rings and encoder state start clean on the next start
     video.~VideoEngine(); new (&video) VideoEngine();
     sys.~AudioSource(); new (&sys) AudioSource();
@@ -599,6 +609,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     std::wstring mode = argc > 1 ? argv[1] : L"";
     bool interactive = mode.empty() || mode == L"--minimized";
     bool shots = mode == L"--uishots" && argc > 2;
+    if (mode == L"--testwindow") {   // self-test helper: a plain window on display 2 to capture, then be killed (never takes focus)
+        WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = inst; wc.lpszClassName = L"TAO.testwindow";
+        wc.hbrBackground = (HBRUSH)GetStockObject(GRAY_BRUSH);
+        RegisterClassW(&wc);
+        RECT r{0, 0, 640, 360}; DisplayRect(2, &r);
+        HWND tw = CreateWindowExW(WS_EX_NOACTIVATE, wc.lpszClassName, L"tao test window", WS_POPUP, r.left + 40, r.top + 40, 640, 360, nullptr, nullptr, inst, nullptr);
+        ShowWindow(tw, SW_SHOWNOACTIVATE);
+        MSG msg; while (GetMessageW(&msg, nullptr, 0, 0) > 0) DispatchMessageW(&msg);
+        return 0;
+    }
 
     // One TAO per folder (a portable copy elsewhere is its own install with its own settings).
     uint64_t h = 1469598103934665603ull; for (wchar_t c : g_dir) { h ^= towlower(c); h *= 1099511628211ull; }

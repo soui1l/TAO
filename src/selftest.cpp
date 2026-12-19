@@ -213,6 +213,58 @@ int SelfTest(App& a, const std::wstring& out) {
         DeleteFileW(xs.path.c_str());
     }
 
+    // --- window capture: the captured program exits (like a game closing) and the recorder stops without hanging ---
+    {
+        wchar_t self[MAX_PATH]; GetModuleFileNameW(nullptr, self, MAX_PATH);
+        std::wstring exe = T + L"tao_testwin.exe";
+        CopyFileW(self, exe.c_str(), FALSE);
+        STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{};
+        std::wstring cmd = L"\"" + exe + L"\" --testwindow";
+        bool started = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);
+        for (int i = 0; i < 50 && started && !FindProgramWindow(L"tao_testwin.exe"); i++) Sleep(100);
+        bool found = started && FindProgramWindow(L"tao_testwin.exe");
+        bool captured = false; double stop_s = -1;
+        if (found) {
+            Settings ws = a.s; ws.source = L"window"; ws.window = L"tao_testwin.exe";
+            auto ve = std::make_unique<VideoEngine>();
+            if (SUCCEEDED(ve->Start(ws))) {
+                for (int i = 0; i < 40 && !ve->stats.window; i++) Sleep(100);
+                captured = ve->stats.window;
+                Sleep(500);
+                TerminateProcess(pi.hProcess, 0); WaitForSingleObject(pi.hProcess, 3000);   // gone, window and all
+                auto stopped = std::make_shared<std::atomic<bool>>(false);
+                int64_t t0 = Now100ns();
+                VideoEngine* raw = ve.get();
+                std::thread([raw, stopped] { raw->Stop(); *stopped = true; }).detach();
+                for (int i = 0; i < 150 && !*stopped; i++) Sleep(100);
+                stop_s = *stopped ? (Now100ns() - t0) / 1e7 : 99;
+                if (!*stopped) ve.release();   // stuck: leave it alone (the self-test process ends soon)
+            }
+        }
+        check(found && captured, "window capture: records a test program's window", captured);
+        check(stop_s >= 0 && stop_s < 10, "window capture: stops promptly when the captured program exits", stop_s);
+        if (pi.hProcess) { TerminateProcess(pi.hProcess, 0); CloseHandle(pi.hProcess); CloseHandle(pi.hThread); }
+        // the game closes and the recorder carries on by itself: back to the display, still recording (no restart)
+        PROCESS_INFORMATION p2{}; STARTUPINFOW s2{sizeof s2};
+        bool fell_back = false; int64_t more = 0;
+        if (CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &s2, &p2)) {
+            for (int i = 0; i < 50 && !FindProgramWindow(L"tao_testwin.exe"); i++) Sleep(100);
+            Settings keep = a.s;   // tao's own recorder in Game mode (a second one can't share the display capture)
+            a.StopEngine(); a.s.source = L"window"; a.s.window = L"tao_testwin.exe";
+            if (SUCCEEDED(a.StartEngine())) {
+                for (int i = 0; i < 40 && !a.video.stats.window; i++) Sleep(100);
+                TerminateProcess(p2.hProcess, 0); WaitForSingleObject(p2.hProcess, 3000);
+                Sleep(2500);
+                int64_t f1 = a.video.stats.frames; Sleep(1000); more = a.video.stats.frames - f1;
+                fell_back = !a.video.stats.window && more > 20;
+            }
+            a.StopEngine(); a.s = keep; a.StartEngine();
+            CloseHandle(p2.hProcess); CloseHandle(p2.hThread);
+        }
+        check(fell_back, "window capture: when the program exits, recording carries on from the display", (double)more);
+        Sleep(300); DeleteFileW(exe.c_str());
+    }
+
     // --- Compress: the plan for a long 1080p60 clip, then a real compress of the replay clip to a tight size ---
     {
         ExportSettings big = CompressSettings(60, 1920, 1080, 60, 20000, 20e6);
@@ -253,6 +305,7 @@ int SelfTest(App& a, const std::wstring& out) {
         PlaySoundW(wav.c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);   // from TAO itself
         float own = loudest(1600);
         PlaySoundW(nullptr, nullptr, 0);
+        float after = loudest(600);   // something else started playing meanwhile? then the reading isn't the tone
         // from another app: started through WMI so it isn't TAO's child (TAO's process tree is left out on purpose)
         std::wstring cmd = L"powershell.exe -NoProfile -Command \"Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine="
                            L"'powershell.exe -NoProfile -Command (New-Object Media.SoundPlayer ''" + wav + L"'').PlaySync()'}\"";
@@ -263,10 +316,10 @@ int SelfTest(App& a, const std::wstring& out) {
             WaitForSingleObject(pi.hProcess, 5000); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
         }
         DeleteFileW(wav.c_str());
-        if (quiet < 0.01f) {
+        if (quiet < 0.01f && after < 0.01f) {
             check(other > 0.03f, "system audio records other apps", other);
             check(own < 0.02f, "system audio leaves out TAO's own sounds", own);
-        } else fprintf(f, "INFO  system audio check skipped: something else is playing (level %.2f)\n", quiet);
+        } else fprintf(f, "INFO  system audio check skipped: something else is playing (level %.2f / %.2f)\n", quiet, after);
     }
 
     {   // --- Discord status text (always; the pipe test below needs Discord closed) ---

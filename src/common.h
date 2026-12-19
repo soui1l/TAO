@@ -237,6 +237,8 @@ private:
     void TakeShot(ID3D11Texture2D* src);
     void ShotFromGdi();
     std::atomic<bool> want_key_{false}, paused_{false};
+    // What the capture thread is doing right now; a stop that takes too long logs it (shared: outlives the engine).
+    std::shared_ptr<std::atomic<const char*>> phase_ = std::make_shared<std::atomic<const char*>>("starting");
     // window capture
     void PollWindow();
     std::unique_ptr<WinCap, WinCapDeleter> wgc_;

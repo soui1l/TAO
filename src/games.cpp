@@ -99,8 +99,10 @@ static void EndGame(App& a) {
     Library::Get().gaming = false;
     // back to the global settings if the profile had changed the engine
     auto it = std::find_if(a.s.profiles.begin(), a.s.profiles.end(), [&](auto& g) { return _wcsicmp(g.exe.c_str(), old_exe.c_str()) == 0; });
-    bool follow = a.s.source == L"window" && a.s.window.empty();   // Game mode: back to the display
-    if ((follow || (it != a.s.profiles.end() && (it->fps || it->height || it->video_kbps || it->seconds || it->mic >= 0 || it->system >= 0))) && a.engine_on && !a.rec.Active()) {
+    // Game mode needs no restart here: the engine already falls back to the display when the game's window goes (and
+    // returns to it if the game comes back). Restarting while that window capture was still live froze the recorder
+    // (2026-12-19: status stuck on the game, settings and the clip hotkey ignored). Only a quality profile restarts.
+    if (it != a.s.profiles.end() && (it->fps || it->height || it->video_kbps || it->seconds || it->mic >= 0 || it->system >= 0) && a.engine_on && !a.rec.Active()) {
         a.StopEngine(); if (a.s.replay) a.StartEngine();
     }
     a.hotkeys.Apply(a.hwnd, a.s, L"");
