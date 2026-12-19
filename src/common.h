@@ -201,6 +201,7 @@ WinCap* StartWindowCapture(ID3D11Device* dev, HWND hwnd);        // nullptr if t
 ID3D11Texture2D* NextWindowFrame(WinCap* w, UINT* cw, UINT* ch); // newest frame since the last call, or nullptr
 HWND WindowCaptureTarget(WinCap* w);
 HWND FindProgramWindow(const std::wstring& exe);
+RECT WindowClientCrop(HWND h, UINT cw, UINT ch);   // the part of a cw x ch window-capture frame that is the game (no title bar/borders)
 
 // Screenshot result: full-resolution BGRA pixels of the recorded source (empty on failure).
 using ShotFn = std::function<void(std::vector<uint8_t>&& bgra, UINT w, UINT h)>;
@@ -228,6 +229,7 @@ private:
     };
     HRESULT Init();
     HRESULT MakeProc(UINT w, UINT h, UINT rotation, Proc& p);
+    void Letterbox(Proc& p, UINT w, UINT h);   // where a w x h picture lands in the recording (black bars if needed)
     HRESULT OpenGameFrames();
     HRESULT OpenDuplication();
     void PollGame();
@@ -244,7 +246,7 @@ private:
     std::unique_ptr<WinCap, WinCapDeleter> wgc_;
     std::unique_ptr<InputViz, InputVizDeleter> iv_;
     Proc win_;
-    UINT win_w_ = 0, win_h_ = 0;
+    UINT win_w_ = 0, win_h_ = 0, crop_w_ = 0, crop_h_ = 0;
     ID3D11Texture2D* win_src_ = nullptr;
     ComPtr<ID3D11VideoProcessorInputView> win_view_;
     int64_t wgc_retry_ = 0;

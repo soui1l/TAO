@@ -304,7 +304,11 @@ int Library::Recycle(const std::vector<std::wstring>& paths) {
     std::lock_guard<std::mutex> l(m_);
     int n = 0;
     for (auto& p : paths)
-        if (GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) { clips_.erase(Lower(p)); n++; }
+        if (GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            clips_.erase(Lower(p)); n++;
+            std::wstring t = ThumbPath(p);
+            if (!t.empty()) DeleteFileW(t.c_str());
+        }
     dirty_ = true; version++;
     return n;
 }

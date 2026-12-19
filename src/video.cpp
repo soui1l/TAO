@@ -6,6 +6,7 @@
 #include <cstring>
 #include <initguid.h>
 #include <codecapi.h>
+#include <dwmapi.h>
 
 namespace {
 // Annex-B NAL scan: returns the parameter sets (with start codes) from a keyframe, for the MP4 avcC/hvcC box.
@@ -179,17 +180,36 @@ HRESULT VideoEngine::MakeProc(UINT W, UINT H, UINT rotation, Proc& p) {
     out.YCbCr_Matrix = 1; out.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
     vctx_->VideoProcessorSetStreamColorSpace(p.vp.Get(), 0, &in);
     vctx_->VideoProcessorSetOutputColorSpace(p.vp.Get(), &out);
-    // Letterbox if the source aspect differs from the recording aspect.
-    double sa = (double)W / H, da = (double)s_.width / s_.height;
-    RECT dst{0, 0, s_.width, s_.height};
-    if (sa > da) { int h = (int)(s_.width / sa) & ~1; dst.top = (s_.height - h) / 2; dst.bottom = dst.top + h; }
-    else if (sa < da) { int w = (int)(s_.height * sa) & ~1; dst.left = (s_.width - w) / 2; dst.right = dst.left + w; }
-    vctx_->VideoProcessorSetStreamDestRect(p.vp.Get(), 0, TRUE, &dst);
+    Letterbox(p, W, H);
     D3D11_VIDEO_COLOR black{}; black.YCbCr = {0.0625f, 0.5f, 0.5f, 1.0f};
     vctx_->VideoProcessorSetOutputBackgroundColor(p.vp.Get(), TRUE, &black);
     if (rotation > DXGI_MODE_ROTATION_IDENTITY)
         vctx_->VideoProcessorSetStreamRotation(p.vp.Get(), 0, TRUE, (D3D11_VIDEO_PROCESSOR_ROTATION)(rotation - 1));
     return S_OK;
+}
+
+// Black bars if the picture's aspect differs from the recording's.
+void VideoEngine::Letterbox(Proc& p, UINT W, UINT H) {
+    double sa = (double)W / std::max(1u, H), da = (double)s_.width / s_.height;
+    RECT dst{0, 0, s_.width, s_.height};
+    if (sa > da) { int h = (int)(s_.width / sa) & ~1; dst.top = (s_.height - h) / 2; dst.bottom = dst.top + h; }
+    else if (sa < da) { int w = (int)(s_.height * sa) & ~1; dst.left = (s_.width - w) / 2; dst.right = dst.left + w; }
+    vctx_->VideoProcessorSetStreamDestRect(p.vp.Get(), 0, TRUE, &dst);
+}
+
+// Window capture frames are the whole window, title bar and borders included. The game is the client area: find it
+// inside the frame (the frame is the window's visible bounds), in real pixels whatever the DPI scaling.
+RECT WindowClientCrop(HWND h, UINT cw, UINT ch) {
+    RECT full{0, 0, (LONG)cw, (LONG)ch}, fr{}, cr{};
+    POINT tl{0, 0};
+    DPI_AWARENESS_CONTEXT old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    bool ok = SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &fr, sizeof fr)) && GetClientRect(h, &cr) && ClientToScreen(h, &tl);
+    SetThreadDpiAwarenessContext(old);
+    if (!ok) return full;
+    LONG x = tl.x - fr.left, y = tl.y - fr.top;
+    RECT r{std::max(0L, x) & ~1L, std::max(0L, y) & ~1L, std::min((LONG)cw, x + cr.right) & ~1L, std::min((LONG)ch, y + cr.bottom) & ~1L};
+    if (r.right - r.left < 64 || r.bottom - r.top < 64) return full;   // an odd answer (minimized, closing): keep the whole frame
+    return r;
 }
 
 // (Re)creates the duplication and its VideoProcessor for the current desktop mode.
@@ -541,7 +561,7 @@ void VideoEngine::Loop() {
             *phase_ = "window capture frame";
             if (ID3D11Texture2D* tex = NextWindowFrame(wgc_.get(), &cw, &ch)) {
                 if (cw != win_w_ || ch != win_h_ || !win_.vp) {
-                    if (SUCCEEDED(MakeProc(cw, ch, 0, win_))) { win_w_ = cw; win_h_ = ch; }
+                    if (SUCCEEDED(MakeProc(cw, ch, 0, win_))) { win_w_ = cw; win_h_ = ch; crop_w_ = crop_h_ = 0; }
                     win_src_ = nullptr;
                 }
                 if (tex != win_src_ && win_.ven) {
@@ -550,7 +570,9 @@ void VideoEngine::Loop() {
                     if (SUCCEEDED(vdev_->CreateVideoProcessorInputView(tex, win_.ven.Get(), &ivd, &win_view_))) win_src_ = tex;
                 }
                 if (win_view_ && win_.vp) {
-                    RECT src{0, 0, (LONG)cw, (LONG)ch};
+                    RECT src = WindowClientCrop(WindowCaptureTarget(wgc_.get()), cw, ch);   // just the game: no title bar or borders
+                    UINT sw = (UINT)(src.right - src.left), sh = (UINT)(src.bottom - src.top);
+                    if (sw != crop_w_ || sh != crop_h_) { Letterbox(win_, sw, sh); crop_w_ = sw; crop_h_ = sh; }
                     vctx_->VideoProcessorSetStreamSourceRect(win_.vp.Get(), 0, TRUE, &src);
                     D3D11_VIDEO_PROCESSOR_STREAM st{}; st.Enable = TRUE; st.pInputSurface = win_view_.Get();
                     if (SUCCEEDED(vctx_->VideoProcessorBlt(win_.vp.Get(), win_.out.Get(), 0, 1, &st))) have_frame = true;

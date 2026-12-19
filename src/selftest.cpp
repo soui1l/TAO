@@ -5,6 +5,7 @@
 #include "editor.h"
 #include <cmath>
 #include <mmsystem.h>
+#include <dwmapi.h>
 #include <cstdio>
 
 // One decoded frame (BGRA, top-down) at `sec` seconds into a clip.
@@ -223,13 +224,19 @@ int SelfTest(App& a, const std::wstring& out) {
         bool started = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);
         for (int i = 0; i < 50 && started && !FindProgramWindow(L"tao_testwin.exe"); i++) Sleep(100);
         bool found = started && FindProgramWindow(L"tao_testwin.exe");
-        bool captured = false; double stop_s = -1;
+        bool captured = false, crop_ok = false; double stop_s = -1; long crop_top = -1;
         if (found) {
             Settings ws = a.s; ws.source = L"window"; ws.window = L"tao_testwin.exe";
             auto ve = std::make_unique<VideoEngine>();
             if (SUCCEEDED(ve->Start(ws))) {
                 for (int i = 0; i < 40 && !ve->stats.window; i++) Sleep(100);
                 captured = ve->stats.window;
+                crop_top = -1;
+                if (HWND tw = FindProgramWindow(L"tao_testwin.exe")) {   // its title bar stays out of the video
+                    RECT fr{}; DwmGetWindowAttribute(tw, DWMWA_EXTENDED_FRAME_BOUNDS, &fr, sizeof fr);
+                    RECT cr = WindowClientCrop(tw, fr.right - fr.left, fr.bottom - fr.top);
+                    crop_top = cr.top; crop_ok = cr.top >= 20 && cr.bottom - cr.top < fr.bottom - fr.top;
+                }
                 Sleep(500);
                 TerminateProcess(pi.hProcess, 0); WaitForSingleObject(pi.hProcess, 3000);   // gone, window and all
                 auto stopped = std::make_shared<std::atomic<bool>>(false);
@@ -242,6 +249,7 @@ int SelfTest(App& a, const std::wstring& out) {
             }
         }
         check(found && captured, "window capture: records a test program's window", captured);
+        check(crop_ok, "window capture: the title bar is cropped out", crop_top);
         check(stop_s >= 0 && stop_s < 10, "window capture: stops promptly when the captured program exits", stop_s);
         if (pi.hProcess) { TerminateProcess(pi.hProcess, 0); CloseHandle(pi.hProcess); CloseHandle(pi.hThread); }
         // the game closes and the recorder carries on by itself: back to the display, still recording (no restart)

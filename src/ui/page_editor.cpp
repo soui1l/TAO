@@ -24,7 +24,7 @@ std::wstring g_status;
 int g_xres = 0, g_xfps = 0, g_xq = 1, g_xcodec = 0, g_xrange = 0;
 bool g_xmix = true;
 std::shared_ptr<ExportJob> g_job;
-bool g_saving = false;
+bool g_saving = false, g_save_ask = false, g_save_fresh = false, g_replace = false;   // g_replace: Save edited (the original goes to the Recycle Bin)
 int g_compress = 0;              // g_job is a Compress: 1 first try, 2 the retry when the encoder overshot
 ExportSettings g_cx;
 const double kCompressBytes = 20e6;   // "under 20 MB"
@@ -142,8 +142,16 @@ void Editor(Ctx& c) {
     UploadFrames(u);
     if (g_saving && g_job && g_job->done) {   // Save edits finished
         g_saving = false;
+        std::wstring name = g_job->path.substr(g_job->path.find_last_of(L'\\') + 1);
         if (g_job->failed) u.Toast(L"Couldn't save the edits: " + g_job->error, true);
-        else { Library::Get().Import({g_job->path}); u.Toast(L"Saved as " + g_job->path.substr(g_job->path.find_last_of(L'\\') + 1)); }
+        else if (g_replace) {   // Save edited: the original goes to the Recycle Bin (restorable) and the editor opens the edit
+            std::wstring orig = g_key, out = g_job->path;
+            g_player.Close();      // let go of the original file
+            Library::Get().Recycle({orig});
+            Library::Get().Import({out});
+            EditorOpen(out);
+            u.Toast(L"Saved as " + name + L". The original is in the Recycle Bin.");
+        } else { Library::Get().Import({g_job->path}); u.Toast(L"Saved a copy: " + name); }
     }
     if (g_compress && g_job && g_job->done) {   // Compress finished
         WIN32_FILE_ATTRIBUTE_DATA fa{};
@@ -189,14 +197,7 @@ void Editor(Ctx& c) {
         u.Fill(sb, busy ? Hex(0x7E9A3C) : hv ? Hex(0xC8F264) : Hex(0xB4E847), 10);
         u.Icon({sb.x + 12, sb.y, 22, sb.h}, icon::Save, Hex(0x111214), kIconSmall);
         u.Text({sb.x + 40, sb.y, sb.w - 46, sb.h}, busy && g_saving ? L"Saving " + std::to_wstring((int)(g_job->progress * 100)) + L"%" : L"Save edits", kBodyBold, Hex(0x111214));
-        if (hv && u.pressed) {
-            std::wstring base = g_p.segs[0].src.substr(0, g_p.segs[0].src.find_last_of(L'.'));
-            ExportSettings xs;
-            xs.path = base + L" edit.mp4";
-            for (int n = 2; GetFileAttributesW(xs.path.c_str()) != INVALID_FILE_ATTRIBUTES; n++) xs.path = base + L" edit " + std::to_wstring(n) + L".mp4";
-            g_job = StartExport(g_p, xs);   // source size and frame rate, automatic quality, one mixed sound track
-            g_saving = true; g_compress = 0;
-        }
+        if (hv && u.pressed) { g_save_ask = g_save_fresh = true; u.top_layer = 1; }   // copy or replace? (asked below, over the editor)
         if (busy) u.RequestFrame(200);
         bx = sb.x;
     }
@@ -647,5 +648,30 @@ void Editor(Ctx& c) {
         }
     }
     EndScroll(u, Ui::Id(L"ed-panel"), py + 20);
+
+    if (g_save_ask) {   // Save edits: keep the original next to the edit, or replace it
+        u.layer = 1;
+        u.Fill(c.r, Hex(0, 0.5f));
+        Rect r{c.r.x + (c.r.w - 500) / 2, c.r.y + (c.r.h - 210) / 2, 500, 210};
+        Card(u, r);
+        u.Text({r.x + 24, r.y + 20, r.w - 48, 30}, L"Save your edits", kHeading, u.th.text);
+        u.Text({r.x + 24, r.y + 60, r.w - 48, 64}, L"Save edited replaces the original clip (it goes to the Recycle Bin, so you can still get it back). Save as copy keeps both.", kBody, u.th.sub, kLeft, false, true);
+        int pick = 0;
+        bool cancel = u.KeyPressed(VK_ESCAPE) || (u.pressed && !r.Has(u.mx, u.my) && !g_save_fresh);   // not the click that opened it
+        g_save_fresh = false;
+        if (u.Button(Ui::Id(L"sv-cancel"), {r.x + 24, r.B() - 60, 100, 38}, L"Cancel")) cancel = true;
+        if (u.Button(Ui::Id(L"sv-copy"), {r.R() - 24 - 170 - 10 - 150, r.B() - 60, 150, 38}, L"Save as copy", icon::Copy)) pick = 1;
+        if (u.Button(Ui::Id(L"sv-edit"), {r.R() - 24 - 170, r.B() - 60, 170, 38}, L"Save edited", icon::Save, true)) pick = 2;
+        if (pick || cancel) { g_save_ask = false; u.top_layer = 0; }
+        if (pick) {
+            std::wstring base = g_p.segs[0].src.substr(0, g_p.segs[0].src.find_last_of(L'.'));
+            ExportSettings xs;
+            xs.path = base + L" edit.mp4";
+            for (int n = 2; GetFileAttributesW(xs.path.c_str()) != INVALID_FILE_ATTRIBUTES; n++) xs.path = base + L" edit " + std::to_wstring(n) + L".mp4";
+            g_job = StartExport(g_p, xs);   // source size and frame rate, automatic quality, one mixed sound track
+            g_saving = true; g_compress = 0; g_replace = pick == 2;
+        }
+        u.layer = 0;
+    }
 }
 }  // namespace page

@@ -614,7 +614,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         wc.hbrBackground = (HBRUSH)GetStockObject(GRAY_BRUSH);
         RegisterClassW(&wc);
         RECT r{0, 0, 640, 360}; DisplayRect(2, &r);
-        HWND tw = CreateWindowExW(WS_EX_NOACTIVATE, wc.lpszClassName, L"tao test window", WS_POPUP, r.left + 40, r.top + 40, 640, 360, nullptr, nullptr, inst, nullptr);
+        HWND tw = CreateWindowExW(WS_EX_NOACTIVATE, wc.lpszClassName, L"tao test window", WS_OVERLAPPEDWINDOW, r.left + 40, r.top + 40, 640, 360, nullptr, nullptr, inst, nullptr);   // with a title bar, like a windowed game
         ShowWindow(tw, SW_SHOWNOACTIVATE);
         MSG msg; while (GetMessageW(&msg, nullptr, 0, 0) > 0) DispatchMessageW(&msg);
         return 0;
