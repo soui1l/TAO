@@ -38,8 +38,11 @@ struct Project {
     void SourceRect(int sw, int sh, D2D1_RECT_F* r) const;  // the part of the source that is shown (crop + aspect)
 };
 
-struct SourceInfo { double duration = 0; int width = 0, height = 0; float fps = 0; int audio_tracks = 0; };
+struct SourceInfo { double duration = 0; int width = 0, height = 0; float fps = 0; int audio_tracks = 0; int64_t mtime = 0; };   // mtime: the file's, when probed
 bool ProbeSource(const std::wstring& path, SourceInfo* out);
+// Last write time of a file, 0 if it is gone. tao reuses names ("Roblox 1" after "Roblox 1" was deleted), so anything
+// remembered per file name is checked against this: a different time is a different clip.
+int64_t FileTime(const std::wstring& path);
 
 // Draws one output frame: frame bitmap(s) of the active segment(s), colour/filter, transition, fades and text.
 void Compose(ID2D1DeviceContext* dc, IDWriteFactory* dw, const Project& p, double t, D2D1_RECT_F out, ID2D1Bitmap* a, int aw, int ah,

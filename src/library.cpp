@@ -487,8 +487,9 @@ void Library::Worker() {
         }
         ClipInfo c;
         if (!Get(path, &c)) continue;
-        if (!c.probed) Probe(c);
-        if (ThumbPath(path).empty()) MakeThumb(c);
+        bool fresh = !c.probed;   // a new or changed file: it gets its own picture, even when it took a deleted clip's name
+        if (fresh) Probe(c);
+        if (fresh || ThumbPath(path).empty()) MakeThumb(c);
         {
             std::lock_guard<std::mutex> l(m_);
             auto it = clips_.find(Lower(path));
@@ -500,6 +501,6 @@ void Library::Worker() {
             dirty_ = true;
         }
         version++;
-        if (AppReady()) TheApp().RunOnMain([] { MainWindowRefresh(); });
+        if (AppReady()) TheApp().RunOnMain([path, fresh] { if (fresh) MainWindowThumbChanged(path); MainWindowRefresh(); });
     }
 }

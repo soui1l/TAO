@@ -129,6 +129,7 @@ void PopupMenuImage(const std::vector<MenuItem>& items, const std::wstring& png)
 void OpenMainWindow(int page = -1);
 bool MainWindowOpen();
 void MainWindowRefresh();
+void MainWindowThumbChanged(const std::wstring& clip);   // the library made a new picture for this clip: drop the one in memory
 void CloseMainWindow();
 void OpenEditorWith(const std::wstring& clip);
 // overlay (src/overlay.cpp)

@@ -552,6 +552,7 @@ void OpenMainWindow(int pg) {
 
 bool MainWindowOpen() { return g_wnd != nullptr; }
 void MainWindowRefresh() { if (g_wnd) InvalidateRect(g_wnd, nullptr, FALSE); }
+void MainWindowThumbChanged(const std::wstring& clip) { g_thumbs.erase(clip); g_thumb_miss.erase(clip); }
 void CloseMainWindow() {
     if (AppReady() && TheApp().tray) { if (TheApp().ui_proc) LinkSend(true, kCmdQuit, L""); return; }
     if (g_wnd) DestroyWindow(g_wnd);

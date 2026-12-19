@@ -353,7 +353,15 @@ void Project::SourceRect(int sw, int sh, D2D1_RECT_F* r) const {
     *r = {x0, y0, x1, y1};
 }
 
+int64_t FileTime(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) return 0;
+    return ((int64_t)fa.ftLastWriteTime.dwHighDateTime << 32) | fa.ftLastWriteTime.dwLowDateTime;
+}
+static std::wstring FileKey(const std::wstring& path) { return path + L"|" + std::to_wstring(FileTime(path)); }   // cache key: this clip, not just this name
+
 bool ProbeSource(const std::wstring& path, SourceInfo* o) {
+    o->mtime = FileTime(path);
     ComPtr<IMFSourceReader> r;
     if (FAILED(MFCreateSourceReaderFromURL(path.c_str(), nullptr, &r))) return false;
     PROPVARIANT pv; PropVariantInit(&pv);
@@ -506,6 +514,9 @@ void Player::Close() {
     cv_.notify_all();
     if (vth_.joinable()) vth_.join();
     if (ath_.joinable()) ath_.join();
+    std::lock_guard<std::mutex> l(m_);
+    t0_ = 0; fresh_ = false;   // the next clip starts at 0:00 and never shows this one's last frame
+    std::vector<uint8_t>().swap(fa_); std::vector<uint8_t>().swap(fb_);
 }
 
 void Player::VideoLoop() {
@@ -803,12 +814,13 @@ std::shared_ptr<const std::vector<float>> Waveform(const std::wstring& path) {
     static std::mutex m;
     static std::map<std::wstring, std::shared_ptr<const std::vector<float>>> cache;
     static std::map<std::wstring, bool> busy;
+    std::wstring key = FileKey(path);
     std::lock_guard<std::mutex> l(m);
-    auto it = cache.find(path);
+    auto it = cache.find(key);
     if (it != cache.end()) return it->second;
-    if (!busy[path]) {
-        busy[path] = true;
-        std::thread([path] {
+    if (!busy[key]) {
+        busy[key] = true;
+        std::thread([path, key] {
             CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
             auto peaks = std::make_shared<std::vector<float>>();
@@ -828,7 +840,7 @@ std::shared_ptr<const std::vector<float>> Waveform(const std::wstring& path) {
             for (auto& v : *peaks) v /= mx;
             CoUninitialize();
             std::lock_guard<std::mutex> l2(m);
-            cache[path] = peaks;
+            cache[key] = peaks;
             if (AppReady()) TheApp().RunOnMain([] { MainWindowRefresh(); });
         }).detach();
     }
@@ -861,12 +873,13 @@ std::shared_ptr<const Film> Filmstrip(const std::wstring& path, double duration)
     static std::mutex m;
     static std::map<std::wstring, std::shared_ptr<const Film>> cache;
     static std::map<std::wstring, bool> busy;
+    std::wstring key = FileKey(path);
     std::lock_guard<std::mutex> l(m);
-    auto it = cache.find(path);
+    auto it = cache.find(key);
     if (it != cache.end()) return it->second;
-    if (!busy[path]) {
-        busy[path] = true;
-        std::thread([path, duration] {
+    if (!busy[key]) {
+        busy[key] = true;
+        std::thread([path, key, duration] {
             CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
             auto f = std::make_shared<Film>();
@@ -891,7 +904,9 @@ std::shared_ptr<const Film> Filmstrip(const std::wstring& path, double duration)
             Log("filmstrip: %d of %zu frames, %dx%d, source %.1f s", good, f->frames.size(), f->w, f->h, si.duration);
             CoUninitialize();
             std::lock_guard<std::mutex> l2(m);
-            cache[path] = f;
+            busy.erase(key);
+            if (cache.size() >= 6) cache.clear();   // ~3 MB a strip: keep only the last few clips
+            cache[key] = f;
             if (AppReady()) TheApp().RunOnMain([] { MainWindowRefresh(); });
         }).detach();
     }
@@ -927,6 +942,7 @@ void SaveProject(const Project& p, const std::wstring& key) {
 }
 
 bool LoadProject(const std::wstring& key, Project* p) {
+    int64_t saved = FileTime(ProjectPath(key));
     FILE* f = _wfopen(ProjectPath(key).c_str(), L"r, ccs=UTF-8");
     if (!f) return false;
     Project r;
@@ -944,7 +960,10 @@ bool LoadProject(const std::wstring& key, Project* p) {
         else if (v[0] == L"audio" && v.size() >= 12) { for (int i = 0; i < 4; i++) { r.vol[i] = (float)d(1 + i); r.mute[i] = d(5 + i) != 0; } r.music_vol = (float)d(9); r.music_offset = d(10); r.music = v[11]; }
     }
     fclose(f);
-    for (auto& s : r.segs) if (GetFileAttributesW(s.src.c_str()) == INVALID_FILE_ATTRIBUTES) return false;   // a source moved: start fresh
+    for (auto& s : r.segs) {   // start fresh when a source moved, or is a newer clip that took a deleted clip's name (its edits aren't for this one)
+        int64_t t = FileTime(s.src);
+        if (!t || t > saved) return false;
+    }
     if (r.segs.empty()) return false;
     *p = r;
     return true;

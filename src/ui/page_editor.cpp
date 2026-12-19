@@ -69,6 +69,7 @@ void Edit() {      // before every edit: undo point
 void Load(const std::wstring& clip) {
     g_key = clip; g_undo.clear(); g_redo.clear(); g_sel = 0; g_text = -1; g_zoom = 0; g_scroll = 0;
     g_ba.Reset(); g_bb.Reset();
+    g_player.Close(); g_info.clear(); g_film.clear();   // nothing kept from a clip that had this name before
     if (!LoadProject(clip, &g_p)) {
         g_p = Project{};
         const SourceInfo& si = Info(clip);
@@ -147,7 +148,7 @@ void Editor(Ctx& c) {
         else if (g_replace) {   // Save edited: the original goes to the Recycle Bin (restorable) and the editor opens the edit
             std::wstring orig = g_key, out = g_job->path;
             g_player.Close();      // let go of the original file
-            Library::Get().Recycle({orig});
+            if (FileTime(orig) == Info(orig).mtime) Library::Get().Recycle({orig});   // still the clip that was edited, not a new one with its name
             Library::Get().Import({out});
             EditorOpen(out);
             u.Toast(L"Saved as " + name + L". The original is in the Recycle Bin.");
@@ -168,6 +169,14 @@ void Editor(Ctx& c) {
             u.Toast(mb + g_job->path.substr(g_job->path.find_last_of(L'\\') + 1));
         }
     }
+    if (!(g_job && !g_job->done))   // (an export in progress keeps its project until it finishes)
+        for (auto& s : g_p.segs)
+            if (FileTime(s.src) != Info(s.src).mtime) {   // deleted, or a new clip took its name: don't keep showing a clip that isn't there
+                g_player.Close(); g_p = Project{}; g_key.clear(); g_undo.clear(); g_redo.clear(); g_ba.Reset(); g_bb.Reset();
+                u.Toast(L"The clip in the editor was deleted or replaced, so the editor closed it.");
+                Picker(c, c.r);
+                return;
+            }
     if (u.released && g_dirty) { Changed(); g_dirty = false; }
     double dur = g_p.Duration(), t = g_player.Time();
     if (g_player.Playing()) u.RequestFrame(33);

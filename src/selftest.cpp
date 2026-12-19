@@ -295,6 +295,33 @@ int SelfTest(App& a, const std::wstring& out) {
         }
     }
 
+    // --- tao reuses names ("Roblox 1" after "Roblox 1" was deleted): the new clip must not get the old one's edits or pictures ---
+    {
+        double secs3 = 0; int fr3 = 0, as3 = 0;
+        if (SUCCEEDED(ProbeClip(path, &secs3, &fr3, &as3)) && secs3 > 3) {
+            std::wstring P = T + L"tao_selftest_reuse.mp4";
+            CopyFileW(path.c_str(), P.c_str(), FALSE);
+            Project ed; ed.segs.push_back({P, 0.5, secs3 - 0.5, 1});
+            SaveProject(ed, P);
+            Project back; bool kept = LoadProject(P, &back);   // same clip: its edit comes back
+            std::shared_ptr<const Film> f1, f2;
+            for (int i = 0; i < 100 && !(f1 = Filmstrip(P, secs3)); i++) Sleep(100);
+            DeleteFileW(P.c_str());
+            CopyFileW(path.c_str(), P.c_str(), FALSE);   // a new clip under the same name, written now
+            FILETIME now; GetSystemTimeAsFileTime(&now);
+            HANDLE h = CreateFileW(P.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (h != INVALID_HANDLE_VALUE) { SetFileTime(h, nullptr, nullptr, &now); CloseHandle(h); }
+            Project stale; bool reused = LoadProject(P, &stale);
+            check(kept && !reused, "editor: a new clip with a deleted clip's name starts without the old clip's edits", reused);
+            f2 = Filmstrip(P, secs3);
+            check(f1 && f2 != f1, "editor: ...and without the old clip's timeline pictures", f1 != nullptr);
+            for (int i = 0; i < 100 && !(f2 = Filmstrip(P, secs3)); i++) Sleep(100);   // let its decoder finish before the file goes
+            Player pl; pl.SetProject(ed); pl.Seek(2); pl.Close();
+            check(pl.Time() == 0, "preview: the next clip starts at 0:00, not where the last one stopped", pl.Time());
+            DeleteFileW(P.c_str());
+        }
+    }
+
     // --- system audio records other apps but not TAO's own sounds (clip sound, previews). 19 kHz: too high to hear ---
     if (a.s.system_audio && a.s.out_device.empty()) {
         std::wstring wav = T + L"tao_selftest_tone.wav";
