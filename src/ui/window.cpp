@@ -828,6 +828,15 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
             for (int t = 1; t < page::kSettingsTabs; t++) { page::SettingsTab(t); shoot(L"settings_tab" + std::to_wstring(t), 8); }
         if (p == page::kSettings) page::SettingsTab(0);
     }
+    {   // a save-on-Enter box keeps what's typed and saves it on Enter (0.1.19 lost every key, so friends' IDs never saved)
+        Settings keep = TheApp().s; g_draft = keep;
+        g_page = page::kSettings; page::SettingsTab(9);
+        g_ui.focus = Ui::Id(L"bot-allow"); g_ui.chars = L"123"; shoot(L"textbox_typed", 1);
+        bool waited = g_draft.bot_allow == keep.bot_allow;   // nothing saved before Enter
+        g_ui.keys = {VK_RETURN}; shoot(L"textbox_saved", 1);
+        Log("uishots: text box %s", waited && g_draft.bot_allow == keep.bot_allow + L"123" ? "kept the typing and saved it on Enter" : "FAILED to keep the typing");
+        TheApp().Apply(keep); g_draft = keep; page::SettingsTab(0);
+    }
     {   // Overlay tab with the keyboard + mouse in clips card switched on (it sits below the first screen: render tall)
         InputStyle saved = TheApp().s.input; TheApp().s.input.keys = TheApp().s.input.mouse = true;   // the page follows the live settings
         SetWindowPos(g_wnd, nullptr, 0, 0, 1320, 1900, SWP_NOMOVE | SWP_NOZORDER);

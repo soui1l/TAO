@@ -518,28 +518,35 @@ bool Ui::TextInput(uint64_t id, Rect r, std::wstring* s, const std::wstring& pla
     if (hv) SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
     if (pressed) {
         if (hv) { if (focus != id) { focus = id; caret_ = s->size(); } caret_t0_ = NowMs(); }
-        else if (focus == id) { focus = 0; if (commit_on_enter) changed = true; }
+        else if (focus == id) focus = 0;
     }
+    // Save-on-Enter boxes type into edit_ (the caller's string is a fresh copy every frame, so typing into it was lost)
+    // and hand it over when the box loses focus: Enter, a click anywhere else, another box. Esc throws it away.
+    auto commit = [&] { if (edit_id_ != id) return; edit_id_ = 0; if (edit_ != *s) { *s = edit_; changed = true; } };
+    if (commit_on_enter && focus == id && edit_id_ != id) { if (edit_id_) { pend_id_ = edit_id_; pend_ = edit_; } edit_id_ = id; edit_ = *s; }
+    if (pend_id_ == id) { pend_id_ = 0; if (pend_ != *s) { *s = pend_; changed = true; } }
+    if (commit_on_enter && focus != id) commit();
+    std::wstring* v = commit_on_enter && edit_id_ == id ? &edit_ : s;
     bool f = focus == id;
     if (f) {
-        caret_ = std::min(caret_, s->size());
-        for (wchar_t c : chars) if (c >= 32 && c != 127) { s->insert(s->begin() + caret_++, c); changed = !commit_on_enter; }
+        caret_ = std::min(caret_, v->size());
+        for (wchar_t c : chars) if (c >= 32 && c != 127) { v->insert(v->begin() + caret_++, c); changed = !commit_on_enter; }
         for (UINT k : keys) {
-            if (k == VK_BACK && caret_ > 0) { s->erase(--caret_, 1); changed = !commit_on_enter; }
-            else if (k == VK_DELETE && caret_ < s->size()) { s->erase(caret_, 1); changed = !commit_on_enter; }
+            if (k == VK_BACK && caret_ > 0) { v->erase(--caret_, 1); changed = !commit_on_enter; }
+            else if (k == VK_DELETE && caret_ < v->size()) { v->erase(caret_, 1); changed = !commit_on_enter; }
             else if (k == VK_LEFT && caret_ > 0) caret_--;
-            else if (k == VK_RIGHT && caret_ < s->size()) caret_++;
+            else if (k == VK_RIGHT && caret_ < v->size()) caret_++;
             else if (k == VK_HOME) caret_ = 0;
-            else if (k == VK_END) caret_ = s->size();
+            else if (k == VK_END) caret_ = v->size();
             else if (k == 'V' && ctrl && OpenClipboard(hwnd_)) {
                 if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
                     std::wstring p = (const wchar_t*)GlobalLock(h); GlobalUnlock(h);
                     p.erase(std::remove_if(p.begin(), p.end(), [](wchar_t c) { return c < 32; }), p.end());
-                    s->insert(caret_, p); caret_ += p.size(); changed = !commit_on_enter;
+                    v->insert(caret_, p); caret_ += p.size(); changed = !commit_on_enter;
                 }
                 CloseClipboard();
-            } else if (k == VK_RETURN) { focus = 0; if (commit_on_enter) changed = true; }
-            else if (k == VK_ESCAPE) focus = 0;
+            } else if (k == VK_RETURN) { focus = 0; if (commit_on_enter) commit(); }
+            else if (k == VK_ESCAPE) { focus = 0; if (edit_id_ == id) edit_id_ = 0; }
         }
         if (!keys.empty() || !chars.empty()) caret_t0_ = NowMs();
         RequestFrame(530);
@@ -548,10 +555,10 @@ bool Ui::TextInput(uint64_t id, Rect r, std::wstring* s, const std::wstring& pla
     Stroke(r, f ? th.accent : th.line, 10);
     Rect tr = r.Inset(10, 0);
     PushClip(tr);
-    if (s->empty() && !f) Text(tr, placeholder, kBody, th.faint);
-    else Text({tr.x, tr.y, 4000, tr.h}, *s, kBody, th.text);
+    if (v->empty() && !f) Text(tr, placeholder, kBody, th.faint);
+    else Text({tr.x, tr.y, 4000, tr.h}, *v, kBody, th.text);
     if (f && ((NowMs() - caret_t0_) / 530) % 2 == 0) {
-        float cx = tr.x + TextWidth(s->substr(0, caret_), kBody);
+        float cx = tr.x + TextWidth(v->substr(0, caret_), kBody);
         Line(cx, r.y + 8, cx, r.B() - 8, th.text, 1.2f);
     }
     PopClip();

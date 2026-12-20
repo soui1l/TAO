@@ -189,6 +189,9 @@ private:
     bool modal_open_ = false;
     // text input state
     size_t caret_ = 0;
+    std::wstring edit_;            // a "save on Enter" text box's text while it has focus (callers pass a fresh copy each frame)
+    uint64_t edit_id_ = 0;         // which box edit_ belongs to
+    std::wstring pend_; uint64_t pend_id_ = 0;   // a box's unsaved text when another box (drawn earlier) took the focus
     int64_t caret_t0_ = 0;
 };
 
