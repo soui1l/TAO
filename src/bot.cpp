@@ -1,5 +1,6 @@
 // Clip bot (Settings > Discord): the user's own Discord bot, run by the recorder while it's on. ",p clutch" in a server
 // (or a DM with the bot), or "/p clutch" anywhere the app is added (servers, DMs, group chats), posts that clip.
+// Anyone who can reach the bot can use it: people in a server it's in, and people who added it to their apps.
 // Gateway (WebSocket) and REST over WinHTTP, both built into Windows. Clips over Discord's upload limit are shrunk by a
 // short-lived "TAO.exe --shrink" process, so the recorder never loads video decoders.
 #include "common.h"
@@ -175,27 +176,17 @@ constexpr const char* kBoundary = "taoClipBot9f3a7c2e";
 const wchar_t* kNames[] = {L"p", L"last", L"list", L"game", L"random", L"fav", L"info", L"help"};
 
 struct Bot {
-    std::string token, app, owner, me;
+    std::string token, app, me;
     std::atomic<bool> stop{false}, content{true};
-    std::mutex m;                 // ws, allow, lists
+    std::mutex m;                 // ws, lists
     std::condition_variable cv;   // wakes waits when stopping
     HINTERNET ses = nullptr, ws = nullptr;
-    std::vector<std::string> allow;
     std::map<std::string, std::vector<std::wstring>> lists;   // user -> the clips of their last list, for ",p 3"
     std::atomic<double> limit{20e6};   // Discord's upload limit here (learned: drops to 10 MB if Discord says it's smaller)
 
     void Status(const std::wstring& s) { if (!stop) SetStatus(s); }
     void Wait(int ms) { std::unique_lock<std::mutex> l(m); cv.wait_for(l, std::chrono::milliseconds(ms), [&] { return stop.load(); }); }
     void Stop() { std::lock_guard<std::mutex> l(m); stop = true; if (ws) { WinHttpCloseHandle(ws); ws = nullptr; } cv.notify_all(); }
-    void SetAllow(const std::wstring& ids) {
-        std::lock_guard<std::mutex> l(m); allow.clear();
-        std::string cur;
-        for (char c : U8(ids) + ",") { if (c >= '0' && c <= '9') cur += c; else { if (!cur.empty()) allow.push_back(cur); cur.clear(); } }
-    }
-    bool Allowed(const std::string& user) {
-        std::lock_guard<std::mutex> l(m);
-        return !user.empty() && (user == owner || std::find(allow.begin(), allow.end(), user) != allow.end());
-    }
     bool Send(const std::string& msg) {
         std::lock_guard<std::mutex> l(m);
         return ws && WinHttpWebSocketSend(ws, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, (PVOID)msg.data(), (DWORD)msg.size()) == NO_ERROR;
@@ -388,9 +379,8 @@ void OnInteraction(std::shared_ptr<Bot> b, J d) {
     BotCmd c;
     if (!ReadInteraction(d, &user, &c)) return;
     int type = (int)d["type"].n;
-    if (type == 4) { b->Rest("POST", cb, "{\"type\":8,\"data\":{\"choices\":" + (b->Allowed(user) ? Choices(d) : std::string("[]")) + "}}"); return; }
+    if (type == 4) { b->Rest("POST", cb, "{\"type\":8,\"data\":{\"choices\":" + Choices(d) + "}}"); return; }
     if (type != 2) return;
-    if (!b->Allowed(user)) { b->Rest("POST", cb, "{\"type\":4,\"data\":{\"content\":\"This bot only posts its owner's clips.\",\"flags\":64}}"); return; }
     Reply r = Do(*b, user, c, true);
     std::string msg = "{\"content\":" + Jw(r.text) + ",\"allowed_mentions\":{\"parse\":[]}";
     if (r.clip.path.empty()) { b->Rest("POST", cb, "{\"type\":4,\"data\":" + msg + (r.priv ? ",\"flags\":64}}" : "}}")); return; }
@@ -423,13 +413,7 @@ std::string Commands() {   // the / commands: in servers, the bot's DMs and grou
            cmd("help", "What the tao clip bot can do", "") + "]";
 }
 
-void OnReady(std::shared_ptr<Bot> b) {   // who owns the app (always allowed), and the / commands
-    std::string r;
-    if (b->Rest("GET", "/oauth2/applications/@me", "", &r) == 200) {
-        J a = ParseJson(r);
-        std::string owner = a["team"].t == J::Obj ? a["team"]["owner_user_id"].s : a["owner"]["id"].s;
-        std::lock_guard<std::mutex> l(b->m); b->owner = owner;
-    }
+void OnReady(std::shared_ptr<Bot> b) {   // the / commands
     std::string cmds = Commands();
     if (b->Rest("PUT", "/applications/" + b->app + "/commands", cmds) == 400) {   // User Install is off for this app: servers only
         const std::string all = "\"integration_types\":[0,1],\"contexts\":[0,1,2]";
@@ -507,7 +491,7 @@ void Run(std::shared_ptr<Bot> b) {
                     } else if (t == "MESSAGE_CREATE" && !d["author"]["bot"].b) {
                         BotCmd cmd;
                         std::string user = d["author"]["id"].s;
-                        if (BotParse(W(d["content"].s), &cmd) && b->Allowed(user)) std::thread(OnMessage, b, d["channel_id"].s, d["id"].s, user, cmd).detach();
+                        if (BotParse(W(d["content"].s), &cmd)) std::thread(OnMessage, b, d["channel_id"].s, d["id"].s, user, cmd).detach();
                     } else if (t == "INTERACTION_CREATE") std::thread(OnInteraction, b, d).detach();
                 }
             }
@@ -527,25 +511,22 @@ void Run(std::shared_ptr<Bot> b) {
     if (b->ses) WinHttpCloseHandle(b->ses);
 }
 
-struct Ctl { std::mutex m; std::shared_ptr<Bot> run; bool on = false; std::wstring blob, allow; };
+struct Ctl { std::mutex m; std::shared_ptr<Bot> run; bool on = false; std::wstring blob; };
 Ctl& C() { static Ctl* c = new Ctl; return *c; }   // never destroyed: bot threads are detached
 }  // namespace
 
 // ---------------------------------------------------------------- public
-void BotUpdate(bool on, const std::wstring& blob, const std::wstring& allow) {
+void BotUpdate(bool on, const std::wstring& blob) {
     Ctl& c = C();
     std::lock_guard<std::mutex> l(c.m);
-    if (on == c.on && blob == c.blob) {
-        if (allow != c.allow) { c.allow = allow; if (c.run) c.run->SetAllow(allow); }
-        return;
-    }
-    c.on = on; c.blob = blob; c.allow = allow;
+    if (on == c.on && blob == c.blob) return;
+    c.on = on; c.blob = blob;
     if (c.run) { c.run->Stop(); c.run.reset(); }
     if (!on) { SetStatus(L"Off"); return; }
     std::string token = Unprotect(blob);
     if (token.empty()) { SetStatus(L"No token yet: paste the bot's token below."); return; }
     auto b = std::make_shared<Bot>();
-    b->token = token; b->SetAllow(allow);
+    b->token = token;
     c.run = b;
     std::thread(Run, b).detach();
 }

@@ -511,7 +511,7 @@ static LRESULT CALLBACK AppProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 if (ds.mode != last.mode || ds.game != last.game) since = _time64(nullptr);
                 ds.since = since; last = ds;
                 DiscordUpdate(ds);
-                BotUpdate(a.s.bot, a.s.bot_token, a.s.bot_allow);   // the clip bot: starts/stops when its settings change
+                BotUpdate(a.s.bot, a.s.bot_token);   // the clip bot: starts/stops when its settings change
             }
             if (a.rec.Active() || a.overlay_visible) OverlayUpdate();
             LinkPublish(a);

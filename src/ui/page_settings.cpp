@@ -48,6 +48,9 @@ bool LooksLikeToken(const std::wstring& t) {   // three base64url parts: "MTU4..
     if (t.size() < 50 || t.size() > 120 || std::count(t.begin(), t.end(), L'.') != 2) return false;
     return std::all_of(t.begin(), t.end(), [](wchar_t c) { return iswalnum(c) || c == L'.' || c == L'_' || c == L'-'; });
 }
+// The clip bot is the owner's own thing: its section shows once a token is saved, or after 5 quick clicks on the
+// Discord page's title (so other people's tao doesn't show it).
+bool g_bot_unlocked = false;
 std::wstring AppId() { const char* id = DiscordAppId(); return std::wstring(id, id + strlen(id)); }
 
 Rect Cell(Rect r, int i, float colw) { int cols = std::max(1, (int)(r.w / colw)); return {r.x + (i % cols) * colw, r.y + (i / cols) * 36.f, colw - 6, 32}; }
@@ -544,7 +547,8 @@ void SettingsPage(Ctx& pc) {
     }
 
     if (g_tab == 6) {
-        y = Top(L"Privacy", L"tao has no account or telemetry and uploads nothing by itself. The only exception is the clip bot (Settings > Discord): while it's on, it posts the clips you ask for to Discord. Your Discord status goes through the Discord app on this PC.");
+        y = Top(L"Privacy", a.s.bot_token.empty() ? L"tao never uploads anything and has no account or telemetry. Everything stays on this PC. (Your Discord status is set through the Discord app: Settings > Discord.)"
+                              : L"tao has no account or telemetry and uploads nothing by itself. The only exception is the clip bot (Settings > Discord): while it's on, it posts the clips you ask for to Discord. Your Discord status goes through the Discord app on this PC.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             Rect r = Row(u, x, ry, w, L"Pause when I'm away", L"Stop recording after this long without keyboard/mouse input (not while a game runs).", 200);
             int mins[] = {0, 5, 10, 15, 30, 60};
@@ -673,7 +677,15 @@ void SettingsPage(Ctx& pc) {
     }
 
     if (g_tab == 9) {
-        y = Top(L"Discord", L"Show tao on your Discord profile, and post your clips in Discord with the clip bot.");
+        static int taps = 0; static int64_t tap_ms = 0;
+        if (u.pressed && Rect{x, y, 220, 44}.Has(u.mx, u.my)) {
+            if (NowMs() - tap_ms > 1500) taps = 0;
+            tap_ms = NowMs();
+            if (++taps == 5 && !g_bot_unlocked) { g_bot_unlocked = true; u.Toast(L"Clip bot settings unlocked"); }
+        }
+        bool bot = g_bot_unlocked || !d.bot_token.empty();
+        y = Top(L"Discord", bot ? L"Show tao on your Discord profile, and post your clips in Discord with the clip bot."
+                                : L"Show tao on your Discord profile, like a game. tao only tells the Discord app on this PC.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             Rect r = Row(u, x, ry, w, L"Show tao on my Discord profile", DiscordRunning() ? L"Discord is open: your friends see \"tao\" with what it's doing." : L"Discord isn't open right now. tao shows up as soon as it is.", 60);
             if (!dry) { bool v = d.discord_rpc; if (u.Toggle(Ui::Id(L"dc-on"), r, &v)) { d.discord_rpc = v; Commit(c); } }
@@ -685,8 +697,8 @@ void SettingsPage(Ctx& pc) {
                 Row(u, x, ry, w, L"That link won't show", L"Discord only accepts links that start with https://", 10);
             }
         });
-        y = Section(u, x, y + 14, w, L"Clip bot", L"Post your clips in Discord: ,p clip name in a server, or /p clip name in any chat. It's your own bot, run by tao on this PC.");
-        y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+        if (bot) y = Section(u, x, y + 14, w, L"Clip bot", L"Post your clips in Discord: ,p clip name in a server, or /p clip name in any chat. It's your own bot, run by tao on this PC.");
+        if (bot) y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             std::wstring st = a.remote ? a.bot_status : BotStatus();
             Rect r = Row(u, x, ry, w, L"Clip bot", !d.bot ? L"Off. Paste the bot's token below, then turn this on." : st.empty() ? L"Starting..." : st, 60);
             if (!dry) { bool v = d.bot; if (u.Toggle(Ui::Id(L"bot-on"), r, &v)) { d.bot = v; Commit(c); } }
@@ -708,16 +720,15 @@ void SettingsPage(Ctx& pc) {
                 if (!d.bot_token.empty() && u.Button(Ui::Id(L"bot-forget"), {r.x + 140, r.y, 110, r.h}, L"Remove")) { d.bot_token.clear(); Commit(c); }
             }
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Add the bot", L"To a server: ,p and /p work there. To your apps: /p works in every DM and group chat. Turn on Message Content (Bot page) and User Install (Installation page) in the portal first.", 440);
+            r = Row(u, x, ry, w, L"Add the bot", L"In a server, everyone there can use ,p and /p. Added to someone's apps, they can use /p in any chat.", 298);
             if (!dry) {
                 std::wstring auth = L"https://discord.com/oauth2/authorize?client_id=" + AppId();   // permissions: see channels, send, attach files, read history
                 if (u.Button(Ui::Id(L"bot-server"), {r.x, r.y, 150, r.h}, L"Add to a server")) OpenWithShell(auth + L"&scope=bot+applications.commands&permissions=101376&integration_type=0");
                 if (u.Button(Ui::Id(L"bot-apps"), {r.x + 158, r.y, 140, r.h}, L"Add to my apps")) OpenWithShell(auth + L"&scope=applications.commands&integration_type=1");
-                if (u.Button(Ui::Id(L"bot-portal"), {r.x + 306, r.y, 134, r.h}, L"Open portal")) OpenWithShell(L"https://discord.com/developers/applications/" + AppId() + L"/bot");
             }
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Who can use it", L"You (the app's owner) always can. To let friends post your clips too, add their Discord user IDs, comma separated.", 360);
-            if (!dry) { std::wstring t = d.bot_allow; if (u.TextInput(Ui::Id(L"bot-allow"), r, &t, L"User IDs", true)) { d.bot_allow = t; Commit(c); } }
+            r = Row(u, x, ry, w, L"Developer Portal", L"Turn on Message Content (Bot page) and User Install (Installation page). Turn off Public Bot so only you can add it to servers.", 134);
+            if (!dry && u.Button(Ui::Id(L"bot-portal"), r, L"Open portal")) OpenWithShell(L"https://discord.com/developers/applications/" + AppId() + L"/bot");
             Divider(u, x, ry, w);
             Row(u, x, ry, w, L"Commands", L",p name  post a clip (no name: your newest)    ,list words  find clips, then ,p 2    ,game name    ,random    ,fav    ,info name    ,help\nThe same with / in any chat, with clip names suggested as you type. Clips over Discord's limit are shrunk first.", 10);
         });
@@ -726,12 +737,13 @@ void SettingsPage(Ctx& pc) {
     if (g_tab == 10) {
         y = Top(L"About tao", L"");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
-            Row(u, x, ry, w, L"tao 0.1.20", L"Lightweight game recording and clipping. C++ / Direct3D / Media Foundation, no Electron, no browser, no account.", 10);
+            Row(u, x, ry, w, L"tao 0.1.21", L"Lightweight game recording and clipping. C++ / Direct3D / Media Foundation, no Electron, no browser, no account.", 10);
             Divider(u, x, ry, w);
             Rect r = Row(u, x, ry, w, L"Log file", L"tao.log next to TAO.exe: useful if something goes wrong.", 200);
             if (!dry && u.Button(Ui::Id(L"ab-log"), r, L"Open log")) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + ExeDir() + L"\\tao.log\"").c_str(), nullptr, SW_SHOWNORMAL);
             Divider(u, x, ry, w);
-            Row(u, x, ry, w, L"Updates", L"tao doesn't check for updates or connect anywhere by itself (the clip bot talks to Discord only while it's on). Download new versions yourself and replace TAO.exe; settings and clips are kept.", 10);
+            Row(u, x, ry, w, L"Updates", a.s.bot_token.empty() ? L"tao doesn't check the internet by itself (no background connections). Download new versions yourself and replace TAO.exe; settings and clips are kept."
+                              : L"tao doesn't check for updates or connect anywhere by itself (the clip bot talks to Discord only while it's on). Download new versions yourself and replace TAO.exe; settings and clips are kept.", 10);
         });
     }
     EndScroll(u, sid, y + 60);

@@ -116,7 +116,7 @@ const char* DiscordAppId();                    // the tao app in the Discord Dev
 
 // Clip bot (src/bot.cpp): the user's own Discord bot posts their clips (",p name" / "/p name"). Runs in the recorder
 // while it's on. The token is kept DPAPI-encrypted in tao.ini: only this Windows user on this PC can read it.
-void BotUpdate(bool on, const std::wstring& token_blob, const std::wstring& allow);   // cheap when nothing changed
+void BotUpdate(bool on, const std::wstring& token_blob);   // cheap when nothing changed
 std::wstring BotStatus();                                   // one line for Settings > Discord
 std::wstring BotProtectToken(const std::wstring& token);    // -> what goes in tao.ini ("" on failure)
 std::string BotUnprotectToken(const std::wstring& blob);
@@ -173,7 +173,7 @@ struct Settings {
     bool discord_rpc = true, discord_game = true;
     std::wstring discord_url = L"https://github.com/soui1l/TAO";   // the "get" button
     bool bot = false;                   // clip bot (Settings > Discord)
-    std::wstring bot_token, bot_allow;  // token: DPAPI-encrypted ("dpapi:..."); allow: friends' Discord user ids, comma separated
+    std::wstring bot_token;             // DPAPI-encrypted ("dpapi:...")
     // hotkeys: action key -> combo ("" = off)
     std::vector<std::pair<std::wstring, std::wstring>> hotkeys;
     // games

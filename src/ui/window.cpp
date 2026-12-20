@@ -831,11 +831,20 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
     {   // a save-on-Enter box keeps what's typed and saves it on Enter (0.1.19 lost every key, so friends' IDs never saved)
         Settings keep = TheApp().s; g_draft = keep;
         g_page = page::kSettings; page::SettingsTab(9);
-        g_ui.focus = Ui::Id(L"bot-allow"); g_ui.chars = L"123"; shoot(L"textbox_typed", 1);
-        bool waited = g_draft.bot_allow == keep.bot_allow;   // nothing saved before Enter
+        g_ui.FocusEnd(Ui::Id(L"dc-url")); g_ui.chars = L"123"; shoot(L"textbox_typed", 1);   // the "get" button link
+        bool waited = g_draft.discord_url == keep.discord_url;   // nothing saved before Enter
         g_ui.keys = {VK_RETURN}; shoot(L"textbox_saved", 1);
-        Log("uishots: text box %s", waited && g_draft.bot_allow == keep.bot_allow + L"123" ? "kept the typing and saved it on Enter" : "FAILED to keep the typing");
+        Log("uishots: text box %s", waited && g_draft.discord_url == keep.discord_url + L"123" ? "kept the typing and saved it on Enter" : "FAILED to keep the typing");
         TheApp().Apply(keep); g_draft = keep; page::SettingsTab(0);
+    }
+    if (TheApp().s.bot_token.empty()) {   // the clip bot section stays hidden until 5 quick clicks on the Discord title
+        g_page = page::kSettings; page::SettingsTab(9);
+        for (int i = 0; i < 5; i++) { g_ui.mx = 450; g_ui.my = 118; g_ui.pressed = true; shoot(L"discord_tap", 1); }
+        g_ui.mx = g_ui.my = -1;
+        SetWindowPos(g_wnd, nullptr, 0, 0, 1320, 1200, SWP_NOMOVE | SWP_NOZORDER);   // the whole section
+        shoot(L"settings_discord_unlocked", 30);   // past the toast
+        SetWindowPos(g_wnd, nullptr, 0, 0, 1320, 860, SWP_NOMOVE | SWP_NOZORDER);
+        page::SettingsTab(0);
     }
     {   // Overlay tab with the keyboard + mouse in clips card switched on (it sits below the first screen: render tall)
         InputStyle saved = TheApp().s.input; TheApp().s.input.keys = TheApp().s.input.mouse = true;   // the page follows the live settings
