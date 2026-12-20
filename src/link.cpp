@@ -16,6 +16,7 @@ struct Status {
     wchar_t current_game[96], current_game_exe[96], encoder[96], codec[8], error[256], last_clip[MAX_PATH];
     wchar_t audio_status[4][160];
     wchar_t hotkeys[2048];   // "key\tstatus\n" lines
+    wchar_t bot[256];        // clip bot status
     int perf_n;
     PerfSample perf[900];
 };
@@ -57,6 +58,7 @@ void LinkPublish(App& a) {
     std::wstring hk;
     for (auto& kv : a.hotkeys.status) hk += kv.first + L"\t" + kv.second + L"\n";
     Put(s.hotkeys, 2048, hk);
+    Put(s.bot, 256, BotStatus());
     s.perf_n = (int)std::min<size_t>(900, a.perf.size());
     if (s.perf_n) memcpy(s.perf, a.perf.data() + a.perf.size() - s.perf_n, s.perf_n * sizeof(PerfSample));
     InterlockedIncrement(&s.seq);
@@ -91,7 +93,7 @@ bool LinkPull(App& a) {
         if (src[i]) { src[i]->level = s.level[i]; src[i]->peak = s.peak[i]; src[i]->SetStatus(s.audio_status[i]); }
     a.current_game = s.current_game; a.current_game_exe = s.current_game_exe;
     a.video.encoder_name = s.encoder; a.video.codec_used = s.codec;
-    a.engine_error = s.error; a.last_clip = s.last_clip;
+    a.engine_error = s.error; a.last_clip = s.last_clip; a.bot_status = s.bot;
     a.hotkeys.status.clear();
     for (std::wstring hk = s.hotkeys; !hk.empty();) {
         size_t e = hk.find(L'\n'), t = hk.find(L'\t');

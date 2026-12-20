@@ -322,6 +322,35 @@ int SelfTest(App& a, const std::wstring& out) {
         }
     }
 
+    // --- clip bot, without connecting to Discord: commands, finding clips, a real / command payload, the token, shrinking ---
+    {
+        BotCmd bc;
+        bool p1 = BotParse(L"  ,p  clutch play ", &bc) && bc.name == L"p" && bc.arg == L"clutch play";
+        bool p2 = BotParse(L",LIST", &bc) && bc.name == L"list" && bc.arg.empty();
+        bool p3 = !BotParse(L"hello ,p x", &bc) && !BotParse(L",pizza time", &bc) && !BotParse(L",", &bc);
+        check(p1 && p2 && p3, "clip bot: reads ,p and ,list and ignores other messages", 0);
+        std::vector<std::wstring> names = {L"nagi1", L"nagi", L"Roblox Game Client 2", L"3v1", L"bangbangchiken"};
+        auto pick = [&](const std::wstring& q) { std::wstring top; int ts = 0; for (auto& n : names) { int s = BotScore(n, q); if (s > ts) { ts = s; top = n; } } return top; };
+        check(pick(L"nagi") == L"nagi" && pick(L"game client") == L"Roblox Game Client 2" && pick(L"RGC2") == L"Roblox Game Client 2" &&
+              pick(L"bang") == L"bangbangchiken" && pick(L"zzz").empty(), "clip bot: finds the right clip by name (exact, words, initials)", 0);
+        std::string ix = R"({"id":"1","type":2,"token":"t","member":{"user":{"id":"4242","username":"x"}},"data":{"name":"p","options":[{"type":3,"name":"clip","value":"caf\u00e9 \"clutch\""}]}})";
+        std::wstring who; BotCmd ic;
+        check(BotReadInteraction(ix, &who, &ic) && who == L"4242" && ic.name == L"p" && ic.arg == L"caf\u00e9 \"clutch\"", "clip bot: reads a / command from Discord (user, command, clip name)", 0);
+        std::wstring blob = BotProtectToken(L"MTU4.abc.def");
+        check(blob.rfind(L"dpapi:", 0) == 0 && blob.find(L"MTU4") == std::wstring::npos && BotUnprotectToken(blob) == "MTU4.abc.def", "clip bot: the token is stored encrypted and reads back", 0);
+        std::wstring out = T + L"tao_selftest_shrink.mp4";
+        DeleteFileW(out.c_str());
+        wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::wstring cmd = L"\"" + std::wstring(exe) + L"\" --shrink \"" + path + L"\" \"" + out + L"\" 800000";
+        STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{}; DWORD rc = 99;
+        if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr, &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, 120000); GetExitCodeProcess(pi.hProcess, &rc); CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+        }
+        WIN32_FILE_ATTRIBUTE_DATA fa{}; double mb = GetFileAttributesExW(out.c_str(), GetFileExInfoStandard, &fa) ? fa.nFileSizeLow / 1e6 : 0;
+        check(rc == 0 && mb > 0 && mb <= 0.8, "clip bot: a clip over the limit is shrunk to fit, by the helper process", mb);
+        DeleteFileW(out.c_str());
+    }
+
     // --- system audio records other apps but not TAO's own sounds (clip sound, previews). 19 kHz: too high to hear ---
     if (a.s.system_audio && a.s.out_device.empty()) {
         std::wstring wav = T + L"tao_selftest_tone.wav";

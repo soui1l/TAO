@@ -112,6 +112,19 @@ struct DiscordState {
 void DiscordUpdate(const DiscordState& s);   // cheap when nothing changed: call it as often as you like
 bool DiscordRunning();                         // the Discord app is open on this PC
 std::string DiscordActivityJson(const DiscordState& s);   // what goes to Discord ("null" = clear)
+const char* DiscordAppId();                    // the tao app in the Discord Developer Portal (presence + clip bot)
+
+// Clip bot (src/bot.cpp): the user's own Discord bot posts their clips (",p name" / "/p name"). Runs in the recorder
+// while it's on. The token is kept DPAPI-encrypted in tao.ini: only this Windows user on this PC can read it.
+void BotUpdate(bool on, const std::wstring& token_blob, const std::wstring& allow);   // cheap when nothing changed
+std::wstring BotStatus();                                   // one line for Settings > Discord
+std::wstring BotProtectToken(const std::wstring& token);    // -> what goes in tao.ini ("" on failure)
+std::string BotUnprotectToken(const std::wstring& blob);
+int ShrinkClip(const std::wstring& in, const std::wstring& out, double limit_bytes);   // TAO.exe --shrink; 0 = done
+struct BotCmd { std::wstring name, arg; };
+bool BotParse(const std::wstring& text, BotCmd* out);       // ",p clutch" -> {p, clutch}
+int BotScore(const std::wstring& name, const std::wstring& query);   // 0 = no match, higher = better
+bool BotReadInteraction(const std::string& json, std::wstring* user, BotCmd* c);   // a / command's user and command
 
 struct Settings {
     // video
@@ -159,6 +172,8 @@ struct Settings {
     // Discord: "TAO" on the user's Discord profile (only via the Discord app on this PC); optional download button
     bool discord_rpc = true, discord_game = true;
     std::wstring discord_url = L"https://github.com/soui1l/TAO";   // the "get" button
+    bool bot = false;                   // clip bot (Settings > Discord)
+    std::wstring bot_token, bot_allow;  // token: DPAPI-encrypted ("dpapi:..."); allow: friends' Discord user ids, comma separated
     // hotkeys: action key -> combo ("" = off)
     std::vector<std::pair<std::wstring, std::wstring>> hotkeys;
     // games

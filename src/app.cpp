@@ -4,6 +4,7 @@
 //   TAO.exe --minimized                start in the tray (used by "Launch on Windows startup")
 //   TAO.exe --bench <sec> <out.json>   headless: record N seconds, write CPU/RAM/frame stats (bench/medal)
 //   TAO.exe --selftest <out.txt>       record, save a clip, read it back with Windows' demuxer, PASS/FAIL
+//   TAO.exe --shrink <in> <out> <bytes> the clip bot: a copy of a clip under Discord's upload limit
 #include "app.h"
 #include "library.h"
 #include <shellapi.h>
@@ -510,6 +511,7 @@ static LRESULT CALLBACK AppProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 if (ds.mode != last.mode || ds.game != last.game) since = _time64(nullptr);
                 ds.since = since; last = ds;
                 DiscordUpdate(ds);
+                BotUpdate(a.s.bot, a.s.bot_token, a.s.bot_allow);   // the clip bot: starts/stops when its settings change
             }
             if (a.rec.Active() || a.overlay_visible) OverlayUpdate();
             LinkPublish(a);
@@ -635,6 +637,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     MFStartup(MF_VERSION);
     Log("TAO starting (%ls)", mode.empty() ? L"window" : mode.c_str());
+    if (mode == L"--shrink" && argc > 4) {   // the clip bot: a copy of a clip under Discord's upload limit, then exit
+        int rc = ShrinkClip(argv[2], argv[3], _wtof(argv[4]));
+        MFShutdown();
+        return rc;
+    }
 
     App app; g_app = &app;
     app.ini = g_dir + L"\\tao.ini";

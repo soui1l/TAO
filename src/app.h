@@ -79,6 +79,7 @@ public:
     HWND hwnd = nullptr;
     NOTIFYICONDATAW nid{};
     std::wstring last_clip, current_game, current_game_exe, engine_error;
+    std::wstring bot_status;                // window process: the clip bot's status, from the recorder
     std::atomic<DWORD> current_game_pid{0};
     std::atomic<bool> saving{false};
     bool engine_on = false, mic_muted = false, ptt_down = false, overlay_visible = true, replay_paused = false;

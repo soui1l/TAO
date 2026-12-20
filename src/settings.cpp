@@ -70,6 +70,7 @@ std::vector<Bind> Binds(Settings& s) {
         {L"InputOverlay", L"pressed_color", 's', &s.input.press}, {L"InputOverlay", L"text_color", 's', &s.input.text},
         {L"InputOverlay", L"background_color", 's', &s.input.bg},
         {L"Discord", L"rich_presence", 'b', &s.discord_rpc}, {L"Discord", L"show_game", 'b', &s.discord_game}, {L"Discord", L"button_link", 's', &s.discord_url},
+        {L"Discord", L"clip_bot", 'b', &s.bot}, {L"Discord", L"clip_bot_token", 's', &s.bot_token}, {L"Discord", L"clip_bot_allow", 's', &s.bot_allow},
     };
 }
 

@@ -114,4 +114,6 @@ void DiscordUpdate(const DiscordState& s) {
     G().cv.notify_one();
 }
 
+const char* DiscordAppId() { return kAppId; }
+
 bool DiscordRunning() { return GetFileAttributesW(L"\\\\.\\pipe\\discord-ipc-0") != INVALID_FILE_ATTRIBUTES; }
