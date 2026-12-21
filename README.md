@@ -1,4 +1,4 @@
-![tone deaf](assets/banner.png)
+![tone deaf](assets/icon-source.png)
 
 **tone deaf** is a lightweight game clipping app for Windows. It keeps the last moments of your game in memory and saves them with one hotkey, using a fraction of the CPU and RAM of other clippers.
 
