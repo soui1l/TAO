@@ -1145,14 +1145,12 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
         Log("uishots: text box %s", waited && g_draft.discord_url == keep.discord_url + L"123" ? "kept the typing and saved it on Enter" : "FAILED to keep the typing");
         TheApp().Apply(keep); g_draft = keep; page::SettingsTab(0); page::SettingsOwnerPreview(false);
     }
-    if (TheApp().s.bot_token.empty()) {   // the clip bot section stays hidden until 5 quick clicks on the Discord title
-        g_page = page::kSettings; page::SettingsTab(9);
-        for (int i = 0; i < 5; i++) { g_ui.mx = 450; g_ui.my = 118; g_ui.pressed = true; shoot(L"discord_tap", 1); }
-        g_ui.mx = g_ui.my = -1;
+    {   // the clip bot section, as only the owner's PC shows it
+        g_page = page::kSettings; page::SettingsTab(9); page::SettingsOwnerPreview(true);
         SetWindowPos(g_wnd, nullptr, 0, 0, 1320, 1200, SWP_NOMOVE | SWP_NOZORDER);   // the whole section
-        shoot(L"settings_discord_unlocked", 30);   // past the toast
+        shoot(L"settings_discord_owner", 1);
         SetWindowPos(g_wnd, nullptr, 0, 0, 1320, 860, SWP_NOMOVE | SWP_NOZORDER);
-        page::SettingsTab(0);
+        page::SettingsOwnerPreview(false); page::SettingsTab(0);
     }
     {   // Overlay tab with the keyboard + mouse in clips card switched on (it sits below the first screen: render tall)
         InputStyle saved = TheApp().s.input; TheApp().s.input.keys = TheApp().s.input.mouse = true;   // the page follows the live settings

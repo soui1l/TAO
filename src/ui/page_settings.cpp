@@ -48,9 +48,6 @@ bool LooksLikeToken(const std::wstring& t) {   // three base64url parts: "MTU4..
     if (t.size() < 50 || t.size() > 120 || std::count(t.begin(), t.end(), L'.') != 2) return false;
     return std::all_of(t.begin(), t.end(), [](wchar_t c) { return iswalnum(c) || c == L'.' || c == L'_' || c == L'-'; });
 }
-// The clip bot is the owner's own thing: its section shows once a token is saved, or after 5 quick clicks on the
-// Discord page's title (so other people's tao doesn't show it).
-bool g_bot_unlocked = false;
 std::wstring AppId() { const char* id = DiscordAppId(); return std::wstring(id, id + strlen(id)); }
 
 Rect Cell(Rect r, int i, float colw) { int cols = std::max(1, (int)(r.w / colw)); return {r.x + (i % cols) * colw, r.y + (i / cols) * 36.f, colw - 6, 32}; }
@@ -725,19 +722,15 @@ void SettingsPage(Ctx& pc) {
     }
 
     if (Show(9)) {
-        static int taps = 0; static int64_t tap_ms = 0;
-        if (u.pressed && Rect{x, y, 220, 44}.Has(u.mx, u.my)) {
-            if (NowMs() - tap_ms > 1500) taps = 0;
-            tap_ms = NowMs();
-            if (++taps == 5 && !g_bot_unlocked) { g_bot_unlocked = true; u.Toast(L"Clip bot settings unlocked"); }
-        }
-        bool bot = g_bot_unlocked || !d.bot_token.empty();
+        // The clip bot and the button link are the owner's own: they show only on the PC that already has them set up
+        // (a saved token or Valorant key, or clip_bot=1 in tone-deaf.ini). No way to open them from the window.
+        bool bot = !d.bot_token.empty() || !d.val_key.empty() || d.bot || g_owner_preview;
         y = Top(L"Discord", bot ? L"Show tone deaf on your Discord profile, and post your clips in Discord with the clip bot."
                                 : L"Show tone deaf on your Discord profile, like a game. tone deaf only tells the Discord app on this PC.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             Rect r = Row(u, x, ry, w, L"Show tone deaf on my Discord profile", DiscordRunning() ? L"Discord is open: your friends see \"tone deaf\" with what it's doing." : L"Discord isn't open right now. tone deaf shows up as soon as it is.", 60);
             if (!dry) { bool v = d.discord_rpc; if (u.Toggle(Ui::Id(L"dc-on"), r, &v)) { d.discord_rpc = v; Commit(c); } }
-            if (!d.bot_token.empty() || g_owner_preview) {   // only the owner (the PC with the clip bot's token) changes where the button links
+            if (bot) {   // only the owner changes where the button links
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"\"use tone deaf\" button", L"Where it links (a public https:// page). Empty: no button.", 360);
             if (!dry) { std::wstring t = d.discord_url; if (u.TextInput(Ui::Id(L"dc-url"), r, &t, L"https://", true)) { d.discord_url = t; Commit(c); } }
