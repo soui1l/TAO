@@ -127,7 +127,7 @@ struct BotCmd { std::wstring name, arg; };
 bool BotParse(const std::wstring& text, BotCmd* out);       // ",p clutch" -> {p, clutch}
 int BotScore(const std::wstring& name, const std::wstring& query);   // 0 = no match, higher = better
 bool BotReadInteraction(const std::string& json, std::wstring* user, BotCmd* c);   // a / command's user and command
-bool BotValId(const std::wstring& arg, std::wstring* name, std::wstring* tag, bool* profile);   // ,val [profile] "name#tag"
+bool BotValId(const std::wstring& arg, std::wstring* name, std::wstring* tag, std::wstring* view);   // ,val [profile|match] "name#tag"
 std::wstring BotValLine(const std::string& match_json, const std::string& puuid);   // one Valorant match as one line
 
 inline const wchar_t* kGetUrl = L"https://github.com/soui1l/tone-deaf";   // the Discord "get" button for everyone but the owner

@@ -789,7 +789,7 @@ void SettingsPage(Ctx& pc) {
             r = Row(u, x, ry, w, L"Developer Portal", L"Turn on Message Content (Bot page) and User Install (Installation page). Turn off Public Bot so only you can add it to servers.", 134);
             if (!dry && u.Button(Ui::Id(L"bot-portal"), r, L"Open portal")) OpenWithShell(L"https://discord.com/developers/applications/" + AppId() + L"/bot");
             Divider(u, x, ry, w);
-            Row(u, x, ry, w, L"Commands", L",p name  post a clip (no name: your newest)    ,list words  find clips, then ,p 2    ,game name    ,fav    ,cmds\n,val name#tag  last 10 matches    ,val profile name#tag  rank, win rate, KDA    ,roblox name    ,music song (none: random)\nThe same with / in any chat, with clip names suggested as you type. Clips over Discord's limit are shrunk first.", 10);
+            Row(u, x, ry, w, L"Commands", L",p name  post a clip (no name: your newest)    ,list words  find clips, then ,p 2    ,game name    ,fav    ,cmds\n,val name#tag  last 10 matches    ,val profile name#tag  rank, win rate, KDA    ,val match name#tag  last match scoreboard\n,roblox name    ,music song (none: random)\nThe same with / in any chat, with clip names suggested as you type. Clips over Discord's limit are shrunk first.", 10);
         });
     }
 

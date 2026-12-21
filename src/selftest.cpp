@@ -330,10 +330,10 @@ int SelfTest(App& a, const std::wstring& out) {
         bool p2 = BotParse(L",LIST", &bc) && bc.name == L"list" && bc.arg.empty();
         bool p3 = !BotParse(L"hello ,p x", &bc) && !BotParse(L",pizza time", &bc) && !BotParse(L",", &bc);
         check(p1 && p2 && p3, "clip bot: reads ,p and ,list and ignores other messages", 0);
-        std::wstring vn, vt; bool vp = false;
+        std::wstring vn, vt, vp;
         bool v1 = BotParse(L",val profile \"sai nara#demon\"", &bc) && bc.name == L"val" && !BotParse(L",help", &bc) && !BotParse(L",last", &bc);
-        bool v2 = BotValId(L"profile \u201csai nara#demon\u201d", &vn, &vt, &vp) && vn == L"sai nara" && vt == L"demon" && vp;
-        bool v3 = BotValId(L"\"a#b#1\"", &vn, &vt, &vp) && vn == L"a#b" && vt == L"1" && !vp && !BotValId(L"profile nobody", &vn, &vt, &vp);
+        bool v2 = BotValId(L"profile \u201csai nara#demon\u201d", &vn, &vt, &vp) && vn == L"sai nara" && vt == L"demon" && vp == L"profile" && BotValId(L"match a b#1", &vn, &vt, &vp) && vp == L"match" && vn == L"a b";
+        bool v3 = BotValId(L"\"a#b#1\"", &vn, &vt, &vp) && vn == L"a#b" && vt == L"1" && vp.empty() && !BotValId(L"profile nobody", &vn, &vt, &vp);
         check(v1 && v2 && v3, "clip bot: reads ,val and Riot IDs (quotes, spaces, profile); ,help and ,last are gone", 0);
         std::string vm = R"({"metadata":{"map":"Bind","mode":"Competitive","rounds_played":19,"game_start":1766300000},"rounds":[{"x":"]}\"["}],"kills":[[1,{"a":[]}]],)"
                          R"("players":{"all_players":[{"puuid":"me","team":"Red","character":"Reyna","damage_made":2812,"stats":{"score":4408,"kills":17,"deaths":8,"assists":3,"headshots":16,"bodyshots":30,"legshots":4}}]},)"
