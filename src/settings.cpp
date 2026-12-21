@@ -56,7 +56,7 @@ std::vector<Bind> Binds(Settings& s) {
         {L"General", L"notify", 'b', &s.notify}, {L"General", L"start_with_windows", 'b', &s.start_with_windows},
         {L"General", L"start_minimized", 'b', &s.start_minimized}, {L"General", L"close_to_tray", 'b', &s.close_to_tray},
         {L"General", L"inactive_minutes", 'i', &s.inactive_min, 0, 600}, {L"General", L"privacy_apps", 's', &s.privacy_apps},
-        {L"General", L"accent", 's', &s.accent}, {L"General", L"hidden_nav", 's', &s.hidden_nav},
+        {L"General", L"accent", 's', &s.accent}, {L"General", L"ui_tone", 'i', &s.ui_tone, 0, 2}, {L"General", L"ui_font", 'i', &s.ui_font, 0, 2}, {L"General", L"ui_round", 'i', &s.ui_round, 0, 1}, {L"General", L"ui_motion", 'i', &s.ui_motion, 0, 2}, {L"General", L"ui_ascii", 'b', &s.ui_ascii}, {L"General", L"ui_splash", 'b', &s.ui_splash}, {L"General", L"ui_rev", 'i', &s.ui_rev, 0, 99}, {L"General", L"hidden_nav", 's', &s.hidden_nav},
         {L"General", L"library_layout", 'i', &s.library_layout, 0, 1}, {L"General", L"sidebar_hover", 'b', &s.sidebar_hover}, {L"General", L"bg_gradient", 'b', &s.bg_gradient}, {L"General", L"bg_picture", 'b', &s.bg_picture}, {L"General", L"bg_image", 's', &s.bg_image}, {L"General", L"home_banner", 's', &s.home_banner}, {L"General", L"top_bar", 'i', &s.top_style, 0, 2}, {L"General", L"clips_cat", 'i', &s.home_cat, 0, 2},
         {L"Audio", L"clip_sound", 'b', &s.clip_sound}, {L"Audio", L"clip_sound_vol", 'i', &s.clip_sound_vol, 0, 100},
         {L"Audio", L"clip_sound_file", 's', &s.clip_sound_file}, {L"Overlay", L"clip_popup", 'b', &s.clip_popup},
@@ -140,10 +140,14 @@ Settings LoadSettings(const std::wstring& f) {
         if (it == s.profiles.end()) { GameProfile g; g.exe = g.name = exe; g.capture = true; s.profiles.push_back(g); }
         else it->capture = true;
     }
-    if (s.out_dir.empty()) s.out_dir = Known(FOLDERID_Videos, L"\\TAO", ExeDir() + L"\\Clips");
-    if (s.shot_dir.empty()) s.shot_dir = Known(FOLDERID_Pictures, L"\\TAO", ExeDir() + L"\\Screenshots");
+    if (s.out_dir.empty()) s.out_dir = Known(FOLDERID_Videos, L"\\tone deaf", ExeDir() + L"\\Clips");
+    if (s.shot_dir.empty()) s.shot_dir = Known(FOLDERID_Pictures, L"\\tone deaf", ExeDir() + L"\\Screenshots");
     SHCreateDirectoryExW(nullptr, s.out_dir.c_str(), nullptr);
     SHCreateDirectoryExW(nullptr, s.shot_dir.c_str(), nullptr);
+    if (s.ui_rev < 2) {   // first start of the tone deaf UI: the old default purple and the cats give way to the new look (Appearance brings them back)
+        if (s.accent == L"7C6CF6") s.accent = L"4C7DFF";
+        s.top_style = 0; s.home_cat = 0; s.ui_rev = 2; fresh = true;
+    }
     if (s.codec != L"hevc" && s.codec != L"av1") s.codec = L"h264";
     s.hevc = s.codec == L"hevc";
     s.games.clear();

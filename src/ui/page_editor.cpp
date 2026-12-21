@@ -203,9 +203,10 @@ void Editor(Ctx& c) {
         Rect sb{bx - 150, y, 150, 36};
         bool hv = u.Hover(sb) && !busy;
         if (hv) u.hand = true;
-        u.Fill(sb, busy ? Hex(0x7E9A3C) : hv ? Hex(0xC8F264) : Hex(0xB4E847), 10);
-        u.Icon({sb.x + 12, sb.y, 22, sb.h}, icon::Save, Hex(0x111214), kIconSmall);
-        u.Text({sb.x + 40, sb.y, sb.w - 46, sb.h}, busy && g_saving ? L"Saving " + std::to_wstring((int)(g_job->progress * 100)) + L"%" : L"Save edits", kBodyBold, Hex(0x111214));
+        Color ac = u.th.accent, ink = 0.2126f * ac.r + 0.7152f * ac.g + 0.0722f * ac.b > 0.6f ? Hex(0x0A0B0D) : Hex(0xFFFFFF);   // the one accent colour
+        u.Fill(sb, busy ? Alpha(ac, 0.5f) : hv ? Mix(ac, Hex(0xFFFFFF), 0.12f) : ac, 10);
+        u.Icon({sb.x + 12, sb.y, 22, sb.h}, icon::Save, ink, kIconSmall);
+        u.Text({sb.x + 40, sb.y, sb.w - 46, sb.h}, busy && g_saving ? L"Saving " + std::to_wstring((int)(g_job->progress * 100)) + L"%" : L"Save edits", kBodyBold, ink);
         if (hv && u.pressed) { g_save_ask = g_save_fresh = true; u.top_layer = 1; }   // copy or replace? (asked below, over the editor)
         if (busy) u.RequestFrame(200);
         bx = sb.x;

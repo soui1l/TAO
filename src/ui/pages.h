@@ -86,6 +86,8 @@ void PreviewDraw(Ui& u);
 void GamesRelease();
 ID2D1Bitmap* ExeIcon(Ui& u, const std::wstring& path);   // a program's icon (Games page, sidebar)
 void PerfRelease();
+bool Alive(Ui& u);                          // animate ambient things: the window is in front and Motion is not Off
+int64_t PageEnteredMs();                     // when the current page came on screen (entrance animations)
 bool ExportRunning();
 void EditorSetTab(int tab);                   // test mode                           // stop querying GPU counters
 }  // namespace page

@@ -1,6 +1,6 @@
-![tao](assets/banner.png)
+![tone deaf](assets/banner.png)
 
-**tao** is a lightweight game clipping app for Windows. It keeps the last moments of your game in memory and saves them with one hotkey, using a fraction of the CPU and RAM of other clippers.
+**tone deaf** is a lightweight game clipping app for Windows. It keeps the last moments of your game in memory and saves them with one hotkey, using a fraction of the CPU and RAM of other clippers.
 
 - Native C++ (Direct3D 11 + Media Foundation): no Electron, no browser, no account
 - Instant replay from 15 s to 3 min with hardware encoding (NVIDIA, AMD, Intel)

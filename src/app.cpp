@@ -245,7 +245,7 @@ static void AddToLibrary(App& a, const std::wstring& path, const std::wstring& g
 
 void App::SaveReplay(bool long_clip) {
     if (Forward(long_clip ? L"save_long" : L"save")) return;
-    if (!engine_on || !s.replay) { Notify(L"Instant replay is off", L"Turn it on in tao (Recording page) to save clips."); return; }
+    if (!engine_on || !s.replay) { Notify(L"Instant replay is off", L"Turn it on in tone deaf (Recording page) to save clips."); return; }
     if (saving.exchange(true)) return;  // one save at a time; a double press is the same clip anyway
     PlayClipSound(s);
     Settings e = Effective();
@@ -277,7 +277,7 @@ void App::SaveReplay(bool long_clip) {
 
 void App::Screenshot() {
     if (Forward(L"screenshot")) return;
-    if (!engine_on) { Notify(L"Screenshots need tao recording", L"Turn on instant replay or start a recording first."); return; }
+    if (!engine_on) { Notify(L"Screenshots need tone deaf recording", L"Turn on instant replay or start a recording first."); return; }
     Settings e = Effective();
     bool jpeg = e.shot_format == L"jpg" || e.shot_format == L"jpeg";
     std::wstring path = NewClipPath(jpeg ? L".jpg" : L".png", s.shot_dir), game = current_game;
@@ -397,8 +397,8 @@ void App::Notify(const std::wstring& title, const std::wstring& text) {
 
 void App::UpdateTray() {
     if (!hwnd || remote) return;
-    std::wstring tip = rec.Active() ? (rec.Paused() ? L"tao - recording paused" : L"tao - recording")
-                     : engine_on && s.replay ? L"tao - instant replay on (" + s.Hotkey(L"save") + L")" : L"tao - idle";
+    std::wstring tip = rec.Active() ? (rec.Paused() ? L"tone deaf - recording paused" : L"tone deaf - recording")
+                     : engine_on && s.replay ? L"tone deaf - instant replay on (" + s.Hotkey(L"save") + L")" : L"tone deaf - idle";
     wcsncpy(nid.szTip, tip.c_str(), 127);
     nid.uFlags = NIF_TIP;
     Shell_NotifyIconW(NIM_MODIFY, &nid);
@@ -440,7 +440,7 @@ static void AddTray(App& a) {
     a.nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     a.nid.uCallbackMessage = kTrayMsg;
     a.nid.hIcon = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
-    wcscpy(a.nid.szTip, L"tao");
+    wcscpy(a.nid.szTip, L"tone deaf");
     Shell_NotifyIconW(NIM_ADD, &a.nid);
     a.UpdateTray();
 }
@@ -467,7 +467,7 @@ static LRESULT CALLBACK AppProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         } else if (LOWORD(l) == WM_LBUTTONUP || LOWORD(l) == WM_LBUTTONDBLCLK) OpenMainWindow();
         else if (LOWORD(l) == WM_RBUTTONUP || LOWORD(l) == WM_CONTEXTMENU) {
             // black, rounded (src/menu.cpp); glyphs are Segoe MDL2 Assets code points
-            std::vector<MenuItem> items = {{kMenuOpen, L"Open tao", 0xE80F}, {0, L"", 0, L"", true}};
+            std::vector<MenuItem> items = {{kMenuOpen, L"Open tone deaf", 0xE80F}, {0, L"", 0, L"", true}};
             MenuItem save{kMenuSave, L"Save last " + std::to_wstring(a.Effective().seconds) + L" s", 0xE74E, a.s.Hotkey(L"save")};
             save.disabled = !(a.engine_on && a.s.replay);
             items.push_back(save);
@@ -478,7 +478,7 @@ static LRESULT CALLBACK AppProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             items.push_back(shot);
             items.push_back({kMenuFolder, L"Open clips folder", 0xE8B7});
             items.push_back({0, L"", 0, L"", true});
-            items.push_back({kMenuExit, L"Exit tao", 0xE7E8});
+            items.push_back({kMenuExit, L"Exit tone deaf", 0xE7E8});
             POINT p; GetCursorPos(&p);
             int cmd = PopupMenu(items, p);
             switch (cmd) {
@@ -616,7 +616,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         wc.hbrBackground = (HBRUSH)GetStockObject(GRAY_BRUSH);
         RegisterClassW(&wc);
         RECT r{0, 0, 640, 360}; DisplayRect(2, &r);
-        HWND tw = CreateWindowExW(WS_EX_NOACTIVATE, wc.lpszClassName, L"tao test window", WS_OVERLAPPEDWINDOW, r.left + 40, r.top + 40, 640, 360, nullptr, nullptr, inst, nullptr);   // with a title bar, like a windowed game
+        HWND tw = CreateWindowExW(WS_EX_NOACTIVATE, wc.lpszClassName, L"tone deaf test window", WS_OVERLAPPEDWINDOW, r.left + 40, r.top + 40, 640, 360, nullptr, nullptr, inst, nullptr);   // with a title bar, like a windowed game
         ShowWindow(tw, SW_SHOWNOACTIVATE);
         MSG msg; while (GetMessageW(&msg, nullptr, 0, 0) > 0) DispatchMessageW(&msg);
         return 0;
@@ -709,15 +709,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     app.tray = true;
     LinkInit(inst_name, true);
     AddTray(app);
-    if (app.s.replay && FAILED(app.StartEngine())) app.Notify(L"tao could not start recording", app.engine_error);
+    if (app.s.replay && FAILED(app.StartEngine())) app.Notify(L"tone deaf could not start recording", app.engine_error);
     app.Apply(app.s);  // hotkeys, startup entry, volumes
     for (auto& kv : app.hotkeys.status)
         if (!kv.second.empty() && kv.second != L"off") Log("hotkey %ls: %ls", kv.first.c_str(), kv.second.c_str());
     SetTimer(app.hwnd, 1, 1000, nullptr);
     LinkPublish(app);
     if (mode != L"--minimized" && (first_run || !app.s.start_minimized)) OpenMainWindow(first_run ? 0 : -1);
-    else app.Notify(L"tao is running", app.s.replay ? L"Press " + app.s.Hotkey(L"save") + L" to save the last " + std::to_wstring(app.s.seconds) + L" seconds."
-                                                    : L"Open tao from the tray icon.");
+    else app.Notify(L"tone deaf is running", app.s.replay ? L"Press " + app.s.Hotkey(L"save") + L" to save the last " + std::to_wstring(app.s.seconds) + L" seconds."
+                                                    : L"Open tone deaf from the tray icon.");
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
     app.StopEngine();

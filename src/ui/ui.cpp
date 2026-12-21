@@ -11,6 +11,22 @@ namespace ui {
 int64_t NowMs() { return (int64_t)GetTickCount64(); }
 
 Color Mix(Color a, Color b, float t) { return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t}; }
+float Ease(float t) { t = std::clamp(t, 0.f, 1.f); float u = 1 - t; return 1 - u * u * u; }
+
+Theme ThemeFor(int tone) {
+    Theme t;
+    if (tone == 1) {   // graphite: neutral greys
+        t.bg = Hex(0x141414); t.side = Hex(0x121212); t.card = Hex(0x1B1B1B); t.card2 = Hex(0x222222); t.hover = Hex(0x2B2B2B);
+        t.line = Hex(0x323232); t.text = Hex(0xEDEDED); t.sub = Hex(0xA0A0A0); t.faint = Hex(0x737373);
+    } else if (tone == 2) {   // midnight: blue-black
+        t.bg = Hex(0x070B16); t.side = Hex(0x060913); t.card = Hex(0x0D1322); t.card2 = Hex(0x121A2C); t.hover = Hex(0x1A2338);
+        t.line = Hex(0x1F2A42); t.text = Hex(0xE6ECFF); t.sub = Hex(0x8F9AB6); t.faint = Hex(0x606B88);
+    }
+    return t;
+}
+
+// Text on an accent fill: dark on light accents (lime, bone), white otherwise.
+static Color OnColor(Color c) { return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b > 0.6f ? Hex(0x0A0B0D) : Hex(0xFFFFFF); }
 
 std::wstring FormatBytes(uint64_t b) {
     wchar_t s[32];
@@ -43,6 +59,7 @@ bool HasFont(IDWriteFactory* dw, const wchar_t* name) {
     if (SUCCEEDED(dw->GetSystemFontCollection(&fc, FALSE))) fc->FindFamilyName(name, &i, &ok);
     return ok;
 }
+const wchar_t* MonoFamily(IDWriteFactory* dw) { return HasFont(dw, L"Cascadia Mono") ? L"Cascadia Mono" : L"Consolas"; }
 }  // namespace
 
 bool Ui::Init(HWND hwnd) {
@@ -71,21 +88,45 @@ bool Ui::Init(HWND hwnd) {
     dc_->CreateSolidColorBrush(C(th.text), &brush_);
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)dw_.GetAddressOf()))) return false;
     const wchar_t* text = HasFont(dw_.Get(), L"Segoe UI Variable Text") ? L"Segoe UI Variable Text" : L"Segoe UI";
-    const wchar_t* disp = HasFont(dw_.Get(), L"Segoe UI Variable Display") ? L"Segoe UI Variable Display" : L"Segoe UI";
     const wchar_t* icons = HasFont(dw_.Get(), L"Segoe Fluent Icons") ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets";
-    struct F { const wchar_t* fam; float size; DWRITE_FONT_WEIGHT w; } fonts[kFontCount] = {
-        {text, 14, DWRITE_FONT_WEIGHT_SEMI_BOLD}, {text, 14, DWRITE_FONT_WEIGHT_BOLD}, {text, 12, DWRITE_FONT_WEIGHT_SEMI_BOLD},
-        {text, 12, DWRITE_FONT_WEIGHT_BOLD}, {disp, 26, DWRITE_FONT_WEIGHT_BOLD}, {disp, 17, DWRITE_FONT_WEIGHT_BOLD},
-        {disp, 30, DWRITE_FONT_WEIGHT_EXTRA_BOLD}, {icons, 16, DWRITE_FONT_WEIGHT_NORMAL}, {icons, 12, DWRITE_FONT_WEIGHT_NORMAL},
-        {icons, 28, DWRITE_FONT_WEIGHT_NORMAL}, {L"Consolas", 12, DWRITE_FONT_WEIGHT_NORMAL}};
-    for (int i = 0; i < kFontCount; i++) {
-        if (FAILED(dw_->CreateTextFormat(fonts[i].fam, nullptr, fonts[i].w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fonts[i].size, L"en-us", &fmt_[i]))) return false;
-        dw_->CreateEllipsisTrimmingSign(fmt_[i].Get(), &ellipsis_[i]);
+    const wchar_t* mono = MonoFamily(dw_.Get());
+    struct F { Font id; const wchar_t* fam; float size; DWRITE_FONT_WEIGHT w; } fonts[] = {
+        {kBody, text, 14, DWRITE_FONT_WEIGHT_MEDIUM}, {kBodyBold, text, 14, DWRITE_FONT_WEIGHT_SEMI_BOLD}, {kSmall, text, 12, DWRITE_FONT_WEIGHT_NORMAL},
+        {kSmallBold, text, 12, DWRITE_FONT_WEIGHT_SEMI_BOLD}, {kIcon, icons, 16, DWRITE_FONT_WEIGHT_NORMAL}, {kIconSmall, icons, 12, DWRITE_FONT_WEIGHT_NORMAL},
+        {kIconBig, icons, 28, DWRITE_FONT_WEIGHT_NORMAL}, {kMono, mono, 12, DWRITE_FONT_WEIGHT_NORMAL}, {kLabel, mono, 11, DWRITE_FONT_WEIGHT_NORMAL}};
+    for (auto& f : fonts) {
+        if (FAILED(dw_->CreateTextFormat(f.fam, nullptr, f.w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, f.size, L"en-us", &fmt_[f.id]))) return false;
+        dw_->CreateEllipsisTrimmingSign(fmt_[f.id].Get(), &ellipsis_[f.id]);
     }
+    int hs = head_style_ < 0 ? 0 : head_style_;
+    head_style_ = -1;
+    SetHeadFont(hs);
+    if (!fmt_[kTitle]) return false;
     CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic_));
     CreateTarget();
     LARGE_INTEGER q; QueryPerformanceCounter(&q); last_qpc_ = q.QuadPart;
     return true;
+}
+
+// Titles, headings, big numbers and the Home headline share one typeface the user picks.
+void Ui::SetHeadFont(int style) {
+    if (style == head_style_ || !dw_) return;
+    const wchar_t* fam = L"Segoe UI Variable Display";
+    DWRITE_FONT_STRETCH st = DWRITE_FONT_STRETCH_NORMAL;
+    float sz[4] = {28, 17, 30, 52};   // title, heading, big, display
+    if (style == 0 && HasFont(dw_.Get(), L"Bahnschrift")) { fam = L"Bahnschrift"; st = DWRITE_FONT_STRETCH_CONDENSED; float c[4] = {32, 19, 34, 60}; std::copy(c, c + 4, sz); }
+    else if (style == 2) { fam = MonoFamily(dw_.Get()); float m[4] = {25, 16, 27, 44}; std::copy(m, m + 4, sz); }
+    else if (!HasFont(dw_.Get(), fam)) fam = L"Segoe UI";
+    Font ids[4] = {kTitle, kHeading, kBig, kDisplay};
+    DWRITE_FONT_WEIGHT w[4] = {DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_WEIGHT_BOLD};
+    for (int i = 0; i < 4; i++) {
+        ComPtr<IDWriteTextFormat> f;
+        if (FAILED(dw_->CreateTextFormat(fam, nullptr, w[i], DWRITE_FONT_STYLE_NORMAL, st, sz[i], L"en-us", &f))) return;
+        fmt_[ids[i]] = f;
+        ellipsis_[ids[i]].Reset();
+        dw_->CreateEllipsisTrimmingSign(f.Get(), &ellipsis_[ids[i]]);
+    }
+    head_style_ = style;
 }
 
 void Ui::CreateTarget() {
@@ -109,13 +150,14 @@ void Ui::Resize() {
     if (!swap_) return;
     dc_->SetTarget(nullptr);
     target_.Reset();
+    field_.Reset();
     swap_->ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, 0);
     CreateTarget();
 }
 
 void Ui::Shutdown() {
     if (dc_) dc_->SetTarget(nullptr);
-    target_.Reset(); layout_.Reset(); brush_.Reset();
+    target_.Reset(); layout_.Reset(); brush_.Reset(); field_.Reset();
     for (auto& f : fmt_) f.Reset();
     for (auto& e : ellipsis_) e.Reset();
     svgs_.clear();
@@ -156,27 +198,35 @@ void Ui::EndFrame() {
     if (!tip_.empty()) {
         if (tip_ != shown_tip_) { shown_tip_ = tip_; tip_since_ = NowMs(); tip_x_ = mx; tip_y_ = my; RequestFrame(460); }
         else if (NowMs() - tip_since_ >= 450) {
-            float tw = std::min(320.f, TextWidth(tip_, kSmall) + 16);
-            Rect r{std::min(tip_x_ + 12, w_ - tw - 6), tip_y_ + 20, tw, 26};
+            float k = Ease((NowMs() - tip_since_ - 450) / 120.f);
+            if (k < 1) RequestFrame();
+            float tw = std::min(320.f, TextWidth(tip_, kSmall) + 18);
+            Rect r{std::min(tip_x_ + 12, w_ - tw - 6), tip_y_ + 20 + (1 - k) * 4, tw, 26};
             if (r.B() > h_) r.y = tip_y_ - 32;
-            Fill(r, th.card2, 8); Stroke(r, th.line, 8);
-            Text(r.Inset(8, 0), tip_, kSmall, th.text);
+            Fill(r, Alpha(th.card2, k), 6); Stroke(r, Alpha(th.line, k), 6);
+            Text(r.Inset(9, 0), tip_, kSmall, Alpha(th.text, k));
         } else RequestFrame((int)(450 - (NowMs() - tip_since_)) + 5);
     } else shown_tip_.clear();
-    // toasts, newest at the bottom
+    // toasts: bottom right, newest at the bottom; slide in, a hairline counts down their time
     int64_t now = NowMs();
     toasts_.erase(std::remove_if(toasts_.begin(), toasts_.end(), [&](const ToastMsg& t) { return t.until <= now; }), toasts_.end());
-    float y = h_ - 24;
+    float y = h_ - 20;
     for (auto it = toasts_.rbegin(); it != toasts_.rend(); ++it) {
-        float a = std::min(1.f, (it->until - now) / 300.f);
-        float tw = std::min(w_ - 40, TextWidth(it->text, kBody) + 48);
-        Rect r{(w_ - tw) / 2, y - 40, tw, 40};
-        Fill(r, Alpha(th.card2, a), 12); Stroke(r, Alpha(it->error ? th.danger : th.accent, a * 0.8f), 12);
-        Icon(r.Left(36).Inset(4), it->error ? icon::Warning : icon::Check, Alpha(it->error ? th.danger : th.ok, a), kIconSmall);
-        Text({r.x + 32, r.y, r.w - 40, r.h}, it->text, kBody, Alpha(th.text, a));
-        y -= 48;
+        float in = th.motion ? Ease((now - it->t0) / 280.f) : 1.f, a = in * std::min(1.f, (it->until - now) / 260.f);
+        const wchar_t* tag = it->error ? L"ERROR" : L"DONE";
+        Color c = it->error ? th.danger : th.accent;
+        float tagw = TextWidth(tag, kLabel) + 14;
+        float tw = std::min(w_ - 40, TextWidth(it->text, kBody) + tagw + 34);
+        Rect r{w_ - 20 - tw + (1 - in) * 48, y - 44, tw, 44};
+        Fill({r.x, r.y + 6, r.w, r.h}, Hex(0, 0.35f * a), 10);
+        Fill(r, Alpha(th.card2, a), 10); Stroke(r, Alpha(th.line, a), 10);
+        Text({r.x + 16, r.y, tagw, r.h}, tag, kLabel, Alpha(c, a));
+        Text({r.x + 16 + tagw, r.y, r.w - tagw - 30, r.h}, it->text, kBody, Alpha(th.text, a));
+        float left = std::clamp((float)(it->until - now) / std::max<int64_t>(1, it->until - it->t0), 0.f, 1.f);
+        Fill({r.x + 12, r.B() - 3, (r.w - 24) * left, 1.5f}, Alpha(c, 0.8f * a));
+        y -= 52;
     }
-    if (!toasts_.empty()) RequestFrame(toasts_.front().until - now < 300 ? 16 : 100);
+    if (!toasts_.empty()) RequestFrame(th.motion ? 33 : 250);
     HRESULT hr = dc_->EndDraw();
     if (SUCCEEDED(hr) && capture_next) {   // test mode (--uishots): read the back buffer before it is presented
         capture_next = false;
@@ -206,22 +256,26 @@ void Ui::EndFrame() {
 
 ID2D1SolidColorBrush* Ui::Brush(Color c) { brush_->SetColor(C(c)); return brush_.Get(); }
 
+// Corner radii are scaled by the theme (Appearance > Corners), so the whole app turns sharp or soft at once.
 void Ui::Fill(Rect r, Color c, float radius) {
-    if (radius > 0) dc_->FillRoundedRectangle({R(r), radius, radius}, Brush(c));
+    radius *= th.round;
+    if (radius > 0.5f) dc_->FillRoundedRectangle({R(r), radius, radius}, Brush(c));
     else dc_->FillRectangle(R(r), Brush(c));
 }
 void Ui::Stroke(Rect r, Color c, float radius, float width) {
+    radius *= th.round;
     Rect s = r.Inset(width / 2);
-    if (radius > 0) dc_->DrawRoundedRectangle({R(s), radius, radius}, Brush(c), width);
+    if (radius > 0.5f) dc_->DrawRoundedRectangle({R(s), radius, radius}, Brush(c), width);
     else dc_->DrawRectangle(R(s), Brush(c), width);
 }
 void Ui::Gradient(Rect r, Color a, Color b, float radius, bool vertical) {
+    radius *= th.round;
     D2D1_GRADIENT_STOP st[2] = {{0, C(a)}, {1, C(b)}};
     ComPtr<ID2D1GradientStopCollection> sc; dc_->CreateGradientStopCollection(st, 2, &sc);
     ComPtr<ID2D1LinearGradientBrush> g;
-    D2D1_POINT_2F p1 = {r.x, r.y}, p2 = vertical ? D2D1_POINT_2F{r.x, r.B()} : D2D1_POINT_2F{r.R(), r.B()};
+    D2D1_POINT_2F p1 = {r.x, r.y}, p2 = vertical ? D2D1_POINT_2F{r.x, r.B()} : D2D1_POINT_2F{r.R(), r.y};
     dc_->CreateLinearGradientBrush({p1, p2}, sc.Get(), &g);
-    if (radius > 0) dc_->FillRoundedRectangle({R(r), radius, radius}, g.Get()); else dc_->FillRectangle(R(r), g.Get());
+    if (radius > 0.5f) dc_->FillRoundedRectangle({R(r), radius, radius}, g.Get()); else dc_->FillRectangle(R(r), g.Get());
 }
 void Ui::Line(float x1, float y1, float x2, float y2, Color c, float width) { dc_->DrawLine({x1, y1}, {x2, y2}, Brush(c), width); }
 void Ui::Circle(float cx, float cy, float rad, Color c, bool fill, float width) {
@@ -235,6 +289,10 @@ IDWriteTextLayout* Ui::Layout(const std::wstring& s, Font f, float w, float h, A
     layout_->SetTextAlignment(a == kLeft ? DWRITE_TEXT_ALIGNMENT_LEADING : a == kCenter ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_TRAILING);
     layout_->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
     if (!wrap) { DWRITE_TRIMMING t{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0}; layout_->SetTrimming(&t, ellipsis_[f].Get()); }
+    if (f == kLabel) {   // mono labels get a little tracking, like printed captions
+        ComPtr<IDWriteTextLayout1> l1;
+        if (SUCCEEDED(layout_.As(&l1))) l1->SetCharacterSpacing(0, 1.3f, 0, {0, (UINT32)s.size()});
+    }
     return layout_.Get();
 }
 void Ui::Text(Rect r, const std::wstring& s, Font f, Color c, Align h, bool vcenter, bool wrap) {
@@ -254,6 +312,67 @@ float Ui::TextHeight(const std::wstring& s, Font f, float width) {
     IDWriteTextLayout* l = Layout(s.empty() ? L" " : s, f, width, 10000, kLeft, true);
     DWRITE_TEXT_METRICS m{}; if (l) l->GetMetrics(&m);
     return m.height;
+}
+
+std::wstring Ui::Scramble(const std::wstring& s, float k, uint32_t seed) {
+    if (k >= 1) return s;
+    static const wchar_t pool[] = L"#%&*+=-:/\\<>[]{}?!01";
+    std::wstring o = s;
+    size_t done = (size_t)(std::max(0.f, k) * s.size());
+    uint32_t f = (uint32_t)(NowMs() / 45) + seed * 977u;
+    for (size_t i = done; i < s.size(); i++) {
+        if (s[i] == L' ') continue;
+        uint32_t h = (uint32_t)i * 2654435761u ^ f * 40503u; h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+        o[i] = pool[h % (sizeof pool / sizeof *pool - 1)];
+    }
+    return o;
+}
+
+// The ambient field: overlapping slow waves decide where characters appear, so islands of " .:-=+*#" drift across
+// the window. It is drawn into a cached bitmap at most ~8 times a second (while `live`) and blitted every frame, so
+// moving the mouse doesn't redraw thousands of glyphs. Call with no clip pushed.
+void Ui::AsciiField(Rect r, float opacity, bool live) {
+    if (opacity <= 0.01f || !dc_) return;
+    int64_t now = NowMs();
+    UINT pw = (UINT)(w_ * dpi_ / 96 + 0.5f), ph = (UINT)(h_ * dpi_ / 96 + 0.5f);
+    if (!pw || !ph) return;
+    D2D1_SIZE_U cur = field_ ? field_->GetPixelSize() : D2D1_SIZE_U{0, 0};
+    bool resized = cur.width != pw || cur.height != ph;
+    if (resized || (live && now - field_ms_ >= 120) || !field_ms_) {
+        if (resized) {
+            field_.Reset();
+            D2D1_BITMAP_PROPERTIES1 bp{};
+            bp.pixelFormat = {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED};
+            bp.dpiX = bp.dpiY = dpi_; bp.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET;
+            if (FAILED(dc_->CreateBitmap({pw, ph}, nullptr, 0, &bp, &field_))) return;
+        }
+        field_ms_ = now;
+        ComPtr<ID2D1Image> old; dc_->GetTarget(&old);
+        D2D1_MATRIX_3X2_F ot; dc_->GetTransform(&ot);
+        dc_->SetTarget(field_.Get());
+        dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+        dc_->Clear({0, 0, 0, 0});
+        static const wchar_t ramp[] = L" ..::-=+";
+        float adv = TextWidth(L"0000000000", kMono) / 10, lh = 18, t = (now % 3600000) / 1000.f;
+        int cols = (int)(w_ / std::max(1.f, adv)) + 1, rows = (int)(h_ / lh) + 1;
+        std::wstring row;
+        for (int j = 0; j < rows; j++) {
+            row.assign(cols, L' ');
+            float y = j * lh;
+            for (int i = 0; i < cols; i++) {
+                float x = i * adv;
+                float v = std::sin(x * 0.011f + t * 0.31f) + std::sin(y * 0.017f - t * 0.23f) + std::sin((x + y) * 0.006f + t * 0.17f) +
+                          std::sin(std::sqrt((x - w_ * 0.7f) * (x - w_ * 0.7f) + (y - h_ * 0.3f) * (y - h_ * 0.3f)) * 0.018f - t * 0.45f);
+                float d = ((v + 4) / 8 - 0.66f) / 0.34f;
+                if (d > 0) row[i] = ramp[std::min(6, 1 + (int)(d * 6))];
+            }
+            Text({0, y - 2, w_ + adv, lh + 4}, row, kMono, th.faint);
+        }
+        dc_->SetTarget(old.Get());
+        dc_->SetTransform(ot);
+    }
+    D2D1_RECT_F d = R(r);
+    dc_->DrawBitmap(field_.Get(), &d, opacity, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &d);
 }
 
 void Ui::Svg(Rect r, const char* svg) {
@@ -278,6 +397,7 @@ void Ui::Svg(Rect r, const char* svg) {
 
 void Ui::Image(Rect r, ID2D1Bitmap* bmp, float opacity, bool cover, float radius) {
     if (!bmp) return;
+    radius *= th.round;
     D2D1_SIZE_F s = bmp->GetSize();
     D2D1_RECT_F src{0, 0, s.width, s.height};
     Rect dst = r;
@@ -289,7 +409,7 @@ void Ui::Image(Rect r, ID2D1Bitmap* bmp, float opacity, bool cover, float radius
         if (sa > da) { dst.h = r.w / sa; dst.y = r.y + (r.h - dst.h) / 2; }
         else { dst.w = r.h * sa; dst.x = r.x + (r.w - dst.w) / 2; }
     }
-    if (radius <= 0) { dc_->DrawBitmap(bmp, R(dst), opacity, D2D1_INTERPOLATION_MODE_LINEAR, &src); return; }
+    if (radius <= 0.5f) { dc_->DrawBitmap(bmp, R(dst), opacity, D2D1_INTERPOLATION_MODE_LINEAR, &src); return; }
     ComPtr<ID2D1BitmapBrush1> bb;
     D2D1_BITMAP_BRUSH_PROPERTIES1 bbp{D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP, D2D1_INTERPOLATION_MODE_LINEAR};
     if (FAILED(dc_->CreateBitmapBrush(bmp, &bbp, nullptr, &bb))) return;
@@ -308,7 +428,7 @@ void Ui::Polyline(const std::vector<D2D1_POINT_2F>& pts, Color c, float width, b
     if (fill_below) { sk->AddLine({pts.back().x, base_y}); sk->AddLine({pts[0].x, base_y}); }
     sk->EndFigure(fill_below ? D2D1_FIGURE_END_CLOSED : D2D1_FIGURE_END_OPEN);
     sk->Close();
-    if (fill_below) dc_->FillGeometry(g.Get(), Brush(Alpha(c, 0.18f)));
+    if (fill_below) dc_->FillGeometry(g.Get(), Brush(Alpha(c, 0.14f)));
     ComPtr<ID2D1PathGeometry> line; d2f_->CreatePathGeometry(&line);
     ComPtr<ID2D1GeometrySink> lk; line->Open(&lk);
     lk->BeginFigure(pts[0], D2D1_FIGURE_BEGIN_HOLLOW);
@@ -387,28 +507,31 @@ float Ui::Anim(uint64_t id, float target, float speed) {
     auto it = anim_.find(id);
     if (it == anim_.end()) { anim_[id] = target; return target; }
     float v = it->second;
-    v += (target - v) * (1 - std::exp(-speed * dt_));
+    if (th.motion == 0) v = target;   // Motion: Off
+    else v += (target - v) * (1 - std::exp(-speed * (th.motion == 1 ? 0.7f : 1.f) * dt_));
     if (std::fabs(target - v) < 0.002f) v = target; else RequestFrame();
     it->second = v;
     return v;
 }
 
+// Buttons: primary = solid accent (no gradients), secondary = hairline outline. Hover lifts the fill, the glyph
+// nudges forward, a press sinks the button by a pixel.
 bool Ui::Button(uint64_t id, Rect r, const std::wstring& label, wchar_t glyph, bool primary, bool enabled) {
     bool hv = enabled && Hover(r);
     if (hv) hand = true;
-    float t = Anim(id, hv ? (down ? 2.f : 1.f) : 0.f);
+    float t = Anim(id, hv ? 1.f : 0.f, 16);
+    Rect b = hv && down ? r.Inset(1) : r;
     if (primary) {
-        Gradient(r, enabled ? th.accent : th.card2, enabled ? Mix(th.accent, th.accent2, 0.55f) : th.card2, 8);
-        if (t > 0) Fill(r, Hex(0xFFFFFF, 0.08f * std::min(t, 1.f)), 10);
+        Fill(b, enabled ? Mix(th.accent, Hex(0xFFFFFF), 0.12f * t) : th.card2, 8);
     } else {
-        Fill(r, Mix(th.card2, th.hover, std::min(t, 1.f)), 10);
-        Stroke(r, th.line, 10);
+        Fill(b, Mix(th.card2, th.hover, t), 8);
+        Stroke(b, Mix(th.line, Mix(th.line, th.text, 0.3f), t), 8);
     }
-    Color tc = enabled ? (primary ? Hex(0xFFFFFF) : th.text) : th.faint;
+    Color tc = enabled ? (primary ? OnColor(th.accent) : th.text) : th.faint;
     float lw = label.empty() ? 0 : TextWidth(label, kBodyBold);
-    float gw = glyph ? 22 : 0, total = lw + gw, x = r.x + (r.w - total) / 2;
-    if (glyph) Icon({x, r.y, 18, r.h}, glyph, tc, kIconSmall);
-    if (!label.empty()) Text({x + gw, r.y, r.w - (x + gw - r.x), r.h}, label, kBodyBold, tc);
+    float gw = glyph ? 22 : 0, total = lw + gw, x = b.x + (b.w - total) / 2;
+    if (glyph) Icon({x + 1.5f * t, b.y, 18, b.h}, glyph, tc, kIconSmall);
+    if (!label.empty()) Text({x + gw, b.y, b.w - (x + gw - b.x), b.h}, label, kBodyBold, tc);
     return hv && pressed;
 }
 
@@ -416,22 +539,22 @@ bool Ui::IconButton(uint64_t id, Rect r, wchar_t glyph, const std::wstring& tip,
     bool hv = enabled && Hover(r);
     if (hv) { hand = true; if (!tip.empty()) Tooltip(tip); }
     float t = Anim(id, hv ? 1.f : 0.f);
-    if (on) Fill(r, Alpha(th.accent, 0.22f), 10);
-    if (t > 0) Fill(r, Alpha(th.hover, t), 10);
-    Icon(r, glyph, enabled ? (on ? th.accent : th.text) : th.faint, r.h >= 34 ? kIcon : kIconSmall);
+    if (on) Fill(r, Alpha(th.accent, 0.18f), 8);
+    if (t > 0) Fill(r, Alpha(th.hover, t), 8);
+    Icon(r, glyph, enabled ? (on ? th.accent : Mix(th.sub, th.text, std::max(t, 0.4f))) : th.faint, r.h >= 34 ? kIcon : kIconSmall);
     return hv && pressed;
 }
 
 bool Ui::Toggle(uint64_t id, Rect r, bool* v) {
-    Rect p{r.x, r.y + (r.h - 22) / 2, 42, 22};
+    Rect p{r.x, r.y + (r.h - 22) / 2, 40, 22};
     bool hv = Hover(p);
     if (hv) hand = true;
     bool changed = false;
     if (hv && pressed) { *v = !*v; changed = true; }
     float t = Anim(id, *v ? 1.f : 0.f, 18);
     Fill(p, Mix(th.card2, th.accent, t), 11);
-    if (t < 1) Stroke(p, Alpha(th.line, 1 - t), 11);
-    Circle(p.x + 11 + t * 20, p.y + 11, 7.5f, Mix(th.sub, Hex(0xFFFFFF), t));
+    if (t < 1) Stroke(p, Alpha(Mix(th.line, th.text, hv ? 0.25f : 0.f), 1 - t), 11);
+    Fill({p.x + 3 + t * 18, p.y + 3, 16, 16}, Mix(th.sub, OnColor(th.accent), t), 8);
     return changed;
 }
 
@@ -442,9 +565,9 @@ bool Ui::Checkbox(uint64_t id, Rect r, bool* v, const std::wstring& label) {
     bool changed = hv && pressed;
     if (changed) *v = !*v;
     float t = Anim(id, *v ? 1.f : 0.f, 20);
-    Fill(b, Mix(th.card2, th.accent, t), 4);
-    if (t < 1) Stroke(b, th.line, 4);
-    if (*v) Icon(b, icon::Check, Alpha(Hex(0xFFFFFF), t), kIconSmall);
+    Fill(b, Mix(th.card2, th.accent, t), 5);
+    if (t < 1) Stroke(b, Mix(th.line, th.text, hv ? 0.25f : 0.f), 5);
+    if (*v) Icon(b, icon::Check, Alpha(OnColor(th.accent), t), kIconSmall);
     Text({r.x + 26, r.y, r.w - 26, r.h}, label, kBody, th.text);
     return changed;
 }
@@ -461,10 +584,10 @@ bool Ui::Slider(uint64_t id, Rect r, float* v, float lo, float hi, float step) {
         if (nv != *v) { *v = nv; changed = true; }
     }
     float t = hi > lo ? std::clamp((*v - lo) / (hi - lo), 0.f, 1.f) : 0;
-    Fill({r.x, cy - 2, r.w, 4}, th.card2, 2);
-    Gradient({r.x, cy - 2, r.w * t, 4}, th.accent, th.accent2, 2);
+    Fill({r.x, cy - 1, r.w, 2}, th.line);
+    Fill({r.x, cy - 1, r.w * t, 2}, th.accent);
     float k = Anim(id, hv || active == id ? 1.f : 0.f);
-    Circle(r.x + r.w * t, cy, 7 + k * 1.5f, Hex(0xFFFFFF));
+    Fill({r.x + r.w * t - 2.5f, cy - 7 - 2 * k, 5, 14 + 4 * k}, Mix(th.text, th.accent, active == id ? 1.f : 0.f), 3);
     return changed;
 }
 
@@ -472,12 +595,14 @@ bool Ui::Dropdown(uint64_t id, Rect r, const std::vector<std::wstring>& items, i
     bool hv = Hover(r);
     if (hv) hand = true;
     float t = Anim(id, hv ? 1.f : 0.f);
-    Fill(r, Mix(th.card2, th.hover, t), 10); Stroke(r, popup_.open && popup_.id == id ? th.accent : th.line, 10);
+    bool open = popup_.open && popup_.id == id;
+    Fill(r, Mix(th.card2, th.hover, t), 8);
+    if (open) Stroke(r, th.accent, 8);   // borderless until it opens
     std::wstring cur = *sel >= 0 && *sel < (int)items.size() ? items[*sel] : L"";
     Text({r.x + 12, r.y, r.w - 40, r.h}, cur, kBody, th.text);
-    Icon(r.Right(32), icon::Down, th.sub, kIconSmall);
+    Icon(r.Right(32), open ? icon::Up : icon::Down, open ? th.accent : th.sub, kIconSmall);
     if (hv && pressed && !items.empty()) {
-        popup_.open = true; popup_.id = id; popup_.items = items; popup_.sel = *sel; popup_.result = -1;
+        popup_.open = true; popup_.id = id; popup_.items = items; popup_.sel = *sel; popup_.result = -1; popup_.t0 = NowMs();
         float ih = 32, ph = std::min<float>(items.size() * ih + 8, 10 * ih + 8);
         Rect s{r.x + ox_, r.B() + oy_ + 4, std::max(r.w, 160.f), ph};
         if (s.B() > h_ - 8) s.y = r.y + oy_ - ph - 4;
@@ -491,23 +616,26 @@ bool Ui::Dropdown(uint64_t id, Rect r, const std::vector<std::wstring>& items, i
 
 void Ui::DrawPopups() {
     if (!popup_.open) return;
+    float k = th.motion ? Ease((NowMs() - popup_.t0) / 150.f) : 1.f;
+    if (k < 1) RequestFrame();
     Rect r = popup_.r;
+    r.y -= (1 - k) * 6;
     float ih = 32;
-    Fill({r.x + 2, r.y + 4, r.w, r.h}, Hex(0, 0.35f), 12);
-    Fill(r, th.card2, 12); Stroke(r, th.line, 12);
+    Fill({r.x, r.y + 6, r.w, r.h}, Hex(0, 0.4f * k), 10);
+    Fill(r, th.card2, 10); Stroke(r, th.line, 10);
     int n = (int)popup_.items.size(), visible = std::min(n, 10);
     static int scroll = 0;
     if (r.Has(mx, my) && wheel != 0) scroll = std::clamp(scroll - (int)(wheel / std::fabs(wheel)), 0, std::max(0, n - visible));
     if (scroll > n - visible) scroll = std::max(0, n - visible);
     PushClip(r);
     for (int i = 0; i < visible; i++) {
-        int k = i + scroll;
+        int it = i + scroll;
         Rect ir{r.x + 4, r.y + 4 + i * ih, r.w - 8, ih};
         bool hv = ir.Has(mx, my);
-        if (hv) { Fill(ir, th.hover, 8); hand = true; }
-        if (k == popup_.sel) Fill({ir.x, ir.y + 8, 3, ih - 16}, th.accent, 1.5f);
-        Text(ir.Inset(10, 0), popup_.items[k], kBody, k == popup_.sel ? th.text : Mix(th.text, th.sub, 0.25f));
-        if (hv && pressed) { popup_.result = k; popup_.open = false; RequestFrame(0); }
+        if (hv) { Fill(ir, th.hover, 6); hand = true; }
+        if (it == popup_.sel) Fill({ir.x, ir.y + 9, 2.5f, ih - 18}, th.accent, 1);
+        Text({ir.x + 12 + (hv ? 2.f : 0.f), ir.y, ir.w - 20, ih}, popup_.items[it], kBody, it == popup_.sel ? th.text : Mix(th.text, th.sub, 0.3f));
+        if (hv && pressed) { popup_.result = it; popup_.open = false; RequestFrame(0); }
     }
     PopClip();
 }
@@ -551,70 +679,86 @@ bool Ui::TextInput(uint64_t id, Rect r, std::wstring* s, const std::wstring& pla
         if (!keys.empty() || !chars.empty()) caret_t0_ = NowMs();
         RequestFrame(530);
     }
-    Fill(r, f ? th.card : th.card2, 10);
-    Stroke(r, f ? th.accent : th.line, 10);
+    Fill(r, f ? th.card : th.card2, 8);
+    Stroke(r, f ? th.accent : hv ? Mix(th.line, th.text, 0.25f) : th.line, 8);
     Rect tr = r.Inset(10, 0);
     PushClip(tr);
     if (v->empty() && !f) Text(tr, placeholder, kBody, th.faint);
     else Text({tr.x, tr.y, 4000, tr.h}, *v, kBody, th.text);
     if (f && ((NowMs() - caret_t0_) / 530) % 2 == 0) {
         float cx = tr.x + TextWidth(v->substr(0, caret_), kBody);
-        Line(cx, r.y + 8, cx, r.B() - 8, th.text, 1.2f);
+        Fill({cx, r.y + 8, 2, r.h - 16}, th.accent);
     }
     PopClip();
     return changed;
 }
 
+// A choice of a few options as text tabs: a hairline baseline, the chosen one in full colour, an accent underline
+// sliding between them.
 bool Ui::Segmented(uint64_t id, Rect r, const std::vector<std::wstring>& items, int* sel) {
-    Fill(r, th.card2, 11); Stroke(r, th.line, 11);
-    float w = r.w / std::max<size_t>(1, items.size());
-    float x = Anim(id, r.x + 3 + w * *sel, 18);
-    Gradient({x, r.y + 3, w - 6, r.h - 6}, Alpha(th.accent, 0.9f), Alpha(Mix(th.accent, th.accent2, 0.5f), 0.9f), 7);
+    size_t n = std::max<size_t>(1, items.size());
+    float w = r.w / n;
+    Line(r.x, r.B() - 0.5f, r.R(), r.B() - 0.5f, th.line);
     bool changed = false;
     for (size_t i = 0; i < items.size(); i++) {
         Rect c{r.x + w * i, r.y, w, r.h};
-        bool hv = Hover(c);
+        bool hv = Hover(c), on = (int)i == *sel;
         if (hv) hand = true;
-        if (hv && pressed && (int)i != *sel) { *sel = (int)i; changed = true; }
-        Text(c, items[i], kBodyBold, (int)i == *sel ? Hex(0xFFFFFF) : th.sub, kCenter);
+        if (hv && pressed && !on) { *sel = (int)i; changed = true; }
+        float t = Anim(Id(id, i + 1), hv && !on ? 1.f : 0.f);
+        if (t > 0) Fill({c.x + 2, c.y + 2, c.w - 4, c.h - 6}, Alpha(th.hover, 0.7f * t), 6);
+        Text(c, items[i], on ? kBodyBold : kBody, on ? th.text : Mix(th.sub, th.text, t), kCenter);
     }
+    if (items.empty()) return changed;
+    int s = std::clamp(*sel, 0, (int)n - 1);
+    float cx = Anim(id, r.x + w * (s + 0.5f), 18), uw = Anim(Id(id, 99), std::min(w - 12, TextWidth(items[s], kBodyBold) + 16), 18);
+    Fill({cx - uw / 2, r.B() - 2, uw, 2}, th.accent);
     return changed;
 }
 
 void Ui::Toast(const std::wstring& s, bool error) {
-    toasts_.push_back({s, error, NowMs() + (error ? 5000 : 3000)});
+    int64_t now = NowMs();
+    toasts_.push_back({s, error, now + (error ? 5000 : 3000), now});
     if (toasts_.size() > 3) toasts_.erase(toasts_.begin());
     RequestFrame(0);
 }
 
+// Level meter as LED segments: green, then amber, then red at the top; a white tick holds the peak.
 void Ui::Meter(Rect r, float level, float peak) {
-    Fill(r, th.card2, r.h / 2);
     level = std::clamp(level, 0.f, 1.f); peak = std::clamp(peak, 0.f, 1.f);
-    Color c = level > 0.9f ? th.danger : level > 0.7f ? th.warn : th.ok;
-    if (level > 0.003f) Fill({r.x, r.y, std::max(r.h, r.w * level), r.h}, c, r.h / 2);
-    if (peak > 0.01f) Fill({r.x + r.w * peak - 1.5f, r.y, 3, r.h}, Hex(0xFFFFFF, 0.85f), 1);
+    int n = std::max(4, (int)(r.w / 5));
+    float gw = r.w / n;
+    for (int i = 0; i < n; i++) {
+        float p = (i + 0.5f) / n;
+        Color c = p > 0.9f ? th.danger : p > 0.7f ? th.warn : th.ok;
+        Fill({r.x + i * gw, r.y, gw - 1.5f, r.h}, p <= level ? c : th.card2, 1);
+    }
+    if (peak > 0.01f) Fill({r.x + r.w * peak - 1, r.y - 1, 2, r.h + 2}, Alpha(th.text, 0.85f));
 }
 
 void Ui::Progress(Rect r, float v) {
     Fill(r, th.card2, r.h / 2);
     v = std::clamp(v, 0.f, 1.f);
-    if (v > 0) Gradient({r.x, r.y, std::max(r.h, r.w * v), r.h}, th.accent, th.accent2, r.h / 2);
+    if (v > 0) Fill({r.x, r.y, std::max(r.h, r.w * v), r.h}, th.accent, r.h / 2);
 }
 
 void Ui::DrawModal() {
     if (!modal_open_) return;
-    Fill({0, 0, w_, h_}, Hex(0, 0.55f));
+    float k = th.motion ? Ease((NowMs() - modal_t0_) / 220.f) : 1.f;
+    if (k < 1) RequestFrame();
+    Fill({0, 0, w_, h_}, Hex(0, 0.6f * k));
     float mw = std::min(460.f, w_ - 40), th_ = TextHeight(modal_.text, kBody, mw - 48);
-    Rect r{(w_ - mw) / 2, (h_ - (th_ + 150)) / 2, mw, th_ + 150};
-    Fill(r, th.card, 18); Stroke(r, th.line, 18);
-    Text({r.x + 24, r.y + 20, r.w - 48, 30}, modal_.title, kHeading, th.text);
-    Text({r.x + 24, r.y + 58, r.w - 48, th_ + 4}, modal_.text, kBody, th.sub, kLeft, false, true);
+    Rect r{(w_ - mw) / 2, (h_ - (th_ + 170)) / 2 + (1 - k) * 12, mw, th_ + 170};
+    Fill(r, th.card, 14); Stroke(r, th.line, 14);
+    Text({r.x + 24, r.y + 20, r.w - 48, 16}, modal_.danger ? L"CAREFUL" : L"CONFIRM", kLabel, modal_.danger ? th.danger : th.accent);
+    Text({r.x + 24, r.y + 40, r.w - 48, 34}, modal_.title, kHeading, th.text);
+    Text({r.x + 24, r.y + 80, r.w - 48, th_ + 4}, modal_.text, kBody, th.sub, kLeft, false, true);
     block_input = false;
     Rect ok{r.R() - 24 - 130, r.B() - 24 - 38, 130, 38}, cancel{ok.x - 10 - 110, ok.y, 110, 38};
     bool do_ok = false, do_cancel = false;
     if (modal_.danger) {
         bool hv = Hover(ok); if (hv) hand = true;
-        Fill(ok, hv ? Mix(th.danger, Hex(0xFFFFFF), 0.1f) : th.danger, 10);
+        Fill(ok, hv ? Mix(th.danger, Hex(0xFFFFFF), 0.12f) : th.danger, 8);
         Text(ok, modal_.ok, kBodyBold, Hex(0xFFFFFF), kCenter);
         do_ok = hv && pressed;
     } else do_ok = Button(Id(L"modal-ok"), ok, modal_.ok, 0, true);

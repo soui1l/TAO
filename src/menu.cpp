@@ -1,4 +1,4 @@
-// Black, rounded popup menus (a clip's right-click menu, the tray menu). Windows' own menus can't be made black, so
+﻿// Black, rounded popup menus (a clip's right-click menu, the tray menu). Windows' own menus can't be made black, so
 // this is a small layered window drawn with Direct2D. Modal like TrackPopupMenu(TPM_RETURNCMD): returns the chosen
 // item's id, 0 if dismissed (Esc, a click elsewhere). Mouse and keyboard (arrows, Enter, Esc).
 #include "app.h"
@@ -8,7 +8,7 @@
 #include <shellscalingapi.h>
 
 namespace {
-constexpr float kPad = 6, kItemH = 36, kSepH = 9, kRadius = 12;
+constexpr float kPad = 6, kItemH = 36, kSepH = 9, kRadius = 6;
 static ULONGLONG g_opened = 0;   // the button-up of the click that opened the menu is not a choice
 struct State {
     std::vector<MenuItem> items;
@@ -60,7 +60,7 @@ void Paint(HWND wnd, const std::wstring* png = nullptr) {   // png: test mode, w
         rt->BindDC(mem, &rc);
         rt->BeginDraw();
         rt->Clear({0, 0, 0, 0});
-        ComPtr<ID2D1SolidColorBrush> br; rt->CreateSolidColorBrush({0, 0, 0, 1}, &br);
+        ComPtr<ID2D1SolidColorBrush> br; rt->CreateSolidColorBrush({0.039f, 0.043f, 0.051f, 1}, &br);   // tone deaf ink
         D2D1_ROUNDED_RECT box{{0.5f, 0.5f, g.w - 0.5f, g.h - 0.5f}, kRadius * k, kRadius * k};
         rt->FillRoundedRectangle(box, br.Get());
         br->SetColor({1, 1, 1, 0.13f});
@@ -75,10 +75,10 @@ void Paint(HWND wnd, const std::wstring* png = nullptr) {   // png: test mode, w
             }
             D2D1_RECT_F row{kPad * k, y, g.w - kPad * k, y + kItemH * k};
             if (i == g.hover) {
-                br->SetColor({1, 1, 1, 0.10f});
-                rt->FillRoundedRectangle({row, 8 * k, 8 * k}, br.Get());
+                br->SetColor({0.298f, 0.490f, 1.f, 0.22f});   // hover: an accent tint
+                rt->FillRoundedRectangle({row, 4 * k, 4 * k}, br.Get());
             }
-            D2D1_COLOR_F c = it.disabled ? D2D1_COLOR_F{1, 1, 1, 0.35f} : it.danger ? D2D1_COLOR_F{0.94f, 0.34f, 0.42f, 1} : D2D1_COLOR_F{0.93f, 0.94f, 0.96f, 1};
+            D2D1_COLOR_F c = it.disabled ? D2D1_COLOR_F{1, 1, 1, 0.35f} : it.danger ? D2D1_COLOR_F{1.f, 0.353f, 0.306f, 1} : D2D1_COLOR_F{0.925f, 0.918f, 0.894f, 1};
             br->SetColor(c);
             if (it.glyph) rt->DrawText(&it.glyph, 1, icons.Get(), {row.left + 4 * k, y, row.left + 30 * k, y + kItemH * k}, br.Get());
             rt->DrawText(it.text.c_str(), (UINT32)it.text.size(), text.Get(), {row.left + 38 * k, y, row.right - 10 * k, y + kItemH * k}, br.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);

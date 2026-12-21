@@ -8,9 +8,12 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <windowsx.h>
+#include <compressapi.h>   // the splash frames are LZMS-packed
 #include <psapi.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <cwctype>
 
 using namespace ui;
 
@@ -25,12 +28,15 @@ bool g_captured_ready = false, g_told_tray = false, g_ole = false;
 std::map<uint64_t, std::pair<float, float>> g_scroll;   // id -> (offset, content height)
 std::map<std::wstring, ComPtr<ID2D1Bitmap1>> g_thumbs;
 std::map<std::wstring, int64_t> g_thumb_miss;
-const float kSideFull = 216, kSideRail = 68;
+const float kSideFull = 220, kSideRail = 72;
 ComPtr<ID2D1Bitmap1> g_logo, g_cats[2], g_bgpic;
 std::wstring g_bgpic_path;
 bool g_quick = false;   // the recorder panel under the status pill is open
 std::vector<Rect> g_top_controls;   // clickable things in the top strip (the rest of it drags the window)
 int64_t g_opened_ms = 0;            // when the window opened (startup screen)
+int64_t g_page_t0 = 0;              // when the current page came on screen (page transition, title decode)
+bool g_active = true;               // this window's app is in front: ambient animation runs only then
+int64_t g_blink_ms = 0;             // the sidebar eye's last blink
 const float kTopH = 48;
 
 const page::NavItem kNav[page::kPageCount] = {
@@ -94,7 +100,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CHAR: if (w >= 32) { u.chars.push_back((wchar_t)w); InvalidateRect(h, nullptr, FALSE); } return 0;
     case WM_SETCURSOR: if (LOWORD(l) == HTCLIENT) { SetCursor(LoadCursorW(nullptr, u.hand ? IDC_HAND : IDC_ARROW)); return TRUE; } break;
     case WM_SIZE: u.Resize(); InvalidateRect(h, nullptr, FALSE); return 0;
-    case WM_ACTIVATEAPP: if (!w) SetProcessWorkingSetSizeEx(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1, 0); break;   // back in the game: give the UI's memory back
+    case WM_ACTIVATEAPP:
+        g_active = w != 0;
+        if (!w) SetProcessWorkingSetSizeEx(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1, 0);   // back in the game: give the UI's memory back
+        else InvalidateRect(h, nullptr, FALSE);   // back here: the ambient animation picks up again
+        break;
     case WM_DPICHANGED: {
         RECT* r = (RECT*)l;
         SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -151,7 +161,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CLOSE:
         if (TheApp().s.close_to_tray) {
             DestroyWindow(h);   // first, so the note below goes to the tray instead of the closing window
-            if (!g_told_tray) { g_told_tray = true; TheApp().Notify(L"tao is still recording", L"It keeps running in the tray. Right-click the tray icon to exit."); }
+            if (!g_told_tray) { g_told_tray = true; TheApp().Notify(L"tone deaf is still recording", L"It keeps running in the tray. Right-click the tray icon to exit."); }
         } else if (TheApp().remote) { LinkSend(false, kCmdExit, L""); DestroyWindow(h); }   // exits TAO (the recorder too)
         else DestroyWindow(TheApp().hwnd);
         return 0;
@@ -179,16 +189,30 @@ ID2D1Bitmap* BackgroundPicture(Ui& u, const std::wstring& path) {
 }
 ID2D1Bitmap* Logo(Ui& u) { if (!g_logo) g_logo = u.LoadBitmapRes(3); return g_logo.Get(); }
 
-// Icon rail; with "open on hover" it widens to kSideFull over the page and shows the page names.
+// Icon rail with a hairline edge; an accent bar slides to the open page. With "open on hover" it widens over the page
+// and shows the numbered page names. The eye at the top blinks now and then.
 void DrawSidebar(Ui& u, App& a, float w) {
     Rect side{0, 0, w, u.Height()};
-    if (w > kSideRail + 1) u.Fill({w, 0, 14, u.Height()}, Hex(0, 0.35f));   // opened over the page: soft edge shadow
     u.Fill(side, u.th.side);
     u.Line(w - 0.5f, 0, w - 0.5f, u.Height(), u.th.line);
     float label = std::clamp((w - kSideRail) / (kSideFull - kSideRail) * 1.6f - 0.6f, 0.f, 1.f);
     u.PushClip(side);
-    if (ID2D1Bitmap* logo = Logo(u)) u.Image({(kSideRail - 34) / 2, 16, 34, 34}, logo, 1, true, 9);
-    float ix = (kSideRail - 46) / 2, top_y = 74, bottom_y = u.Height() - 58 - 54 * 2;
+    Rect lg{(kSideRail - 40) / 2, 14, 40, 40};
+    if (ID2D1Bitmap* logo = Logo(u)) {
+        u.Image(lg, logo, 1, true, 8);
+        if (page::Alive(u)) {
+            int64_t now = NowMs();
+            if (!g_blink_ms || now - g_blink_ms > 7000) g_blink_ms = now;
+            float b = (now - g_blink_ms) / 90.f;   // 0..1 the lid closes, 1..2 it opens again
+            if (b < 2) {
+                float k = b < 1 ? b : 2 - b, top = lg.y + 10, eh = 20 * k;
+                u.Fill({lg.x + 2, top, lg.w - 4, eh}, Hex(0x080E1F));
+                u.Line(lg.x + 3, top + eh, lg.R() - 3, top + eh, Hex(0x96B2F0), 1.2f);
+                u.RequestFrame(16);
+            } else u.RequestFrame((int)(7000 - (now - g_blink_ms)) + 5);
+        }
+    }
+    float ix = (kSideRail - 44) / 2, top_y = 72, bottom_y = u.Height() - 64 - 50 * 2, bar = -1;
     // live icons: Games = the game running now (else the newest clip's game), Clips = the newest clip's thumbnail
     static int lib_ver = -1;
     static ClipInfo newest;
@@ -202,29 +226,42 @@ void DrawSidebar(Ui& u, App& a, float w) {
         if (a.s.hidden_nav.find(std::wstring(L"nav:") + n.key) != std::wstring::npos && n.p != g_page && n.p != page::kSettings) continue;
         bool bottom = n.p == page::kSettings || n.p == page::kPerf;   // at the bottom of the sidebar
         float& y = bottom ? bottom_y : top_y;
-        Rect hit{6, y, w - 12, 46};
+        Rect hit{6, y, w - 12, 44};
         bool on = g_page == n.p, hv = u.Hover(hit);
         if (hv) { u.hand = true; if (label <= 0) u.Tooltip(n.name); }
-        float t = u.Anim(Ui::Id(n.key, 77), on ? 1.f : hv ? 0.5f : 0.f);
-        Rect pill{ix, y, label > 0 ? w - 2 * ix : 46, 46};
-        if (t > 0) u.Fill(pill, on ? Alpha(Hex(0xFFFFFF), 0.11f + 0.04f * t) : Alpha(u.th.hover, t), 23);
-        Color ic = on ? Hex(0xFFFFFF) : Mix(u.th.sub, u.th.text, t * 0.7f);
+        float t = u.Anim(Ui::Id(n.key, 77), on ? 1.f : hv ? 0.6f : 0.f);
+        if (on) bar = y;
+        if (!on && t > 0) u.Fill({ix, y, label > 0 ? w - 2 * ix : 44, 44}, Alpha(u.th.hover, t), 10);
+        float nudge = on ? 0 : 2 * t;
+        Color ic = on ? u.th.text : Mix(u.th.faint, u.th.text, t * 0.8f);
         ID2D1Bitmap* img = n.p == page::kGames ? page::ExeIcon(u, game_path) : n.p == page::kClips && has_newest && !newest.shot ? page::Thumb(u, newest.path) : nullptr;
-        if (img) u.Image({ix + 9, y + 9, 28, 28}, img, on || hv ? 1.f : 0.75f, true, n.p == page::kClips ? 8 : 6);
-        else u.Icon({ix, y, 46, 46}, n.glyph, ic);
-        if (label > 0) u.Text({ix + 52, y, kSideFull - ix - 60, 46}, n.name, on ? kBodyBold : kBody, Alpha(ic, label));
+        if (img) u.Image({ix + 8 + nudge, y + 8, 28, 28}, img, on || hv ? 1.f : 0.6f, true, n.p == page::kClips ? 6 : 5);
+        else u.Icon({ix + nudge, y, 44, 44}, n.glyph, ic);
+        if (label > 0) {
+            wchar_t idx[8]; swprintf(idx, 8, L"%02d", i + 1);
+            u.Text({ix + 52, y, 26, 44}, idx, kLabel, Alpha(on ? u.th.accent : u.th.faint, label));
+            u.Text({ix + 80, y, kSideFull - ix - 88, 44}, n.name, on ? kBodyBold : kBody, Alpha(ic, label));
+        }
         if (hv && u.pressed) page::Go(n.p);
-        y += 54;
+        y += 50;
     }
-    // recorder status at the bottom: a dot, the words in its tooltip
-    Color dot = a.replay_paused ? u.th.warn : a.rec.Active() ? (a.rec.Paused() ? u.th.warn : u.th.danger) : a.engine_on && a.s.replay ? u.th.ok : u.th.faint;
-    if (a.rec.Active() && !a.rec.Paused()) { float p = 0.5f + 0.5f * std::sin(NowMs() / 300.f); dot = Mix(u.th.danger, Hex(0xFFFFFF), p * 0.3f); u.RequestFrame(50); }
+    if (bar >= 0) { float by = u.Anim(Ui::Id(L"sb-bar"), bar, 18); u.Fill({0, by + 12, 2.5f, 20}, u.th.accent, 1); }
+    // recorder light at the bottom (words in its tooltip); a ring breathes out of it: slowly while replay listens,
+    // quicker while recording
+    bool rec = a.rec.Active() && !a.rec.Paused(), live = a.engine_on && a.s.replay && !a.replay_paused;
+    Color dot = a.replay_paused ? u.th.warn : a.rec.Active() ? (a.rec.Paused() ? u.th.warn : u.th.danger) : live ? u.th.ok : u.th.faint;
     std::wstring st = a.replay_paused ? L"Paused" : a.rec.Active() ? (a.rec.Paused() ? L"Recording paused" : L"Recording " + FormatDuration(a.rec.Seconds()))
                     : a.engine_on && a.s.replay ? L"Instant replay on: " + a.s.Hotkey(L"save") + L" saves " + std::to_wstring(a.Effective().seconds) + L" s"
                     : L"Not recording";
-    Rect sr{6, u.Height() - 58, kSideRail - 12, 44};
+    Rect sr{6, u.Height() - 62, kSideRail - 12, 44};
     if (u.Hover(sr)) u.Tooltip(st);
-    u.Circle(kSideRail / 2, sr.y + 22, 6, dot);
+    float cx = kSideRail / 2, cy = sr.y + 22;
+    if ((rec || live) && page::Alive(u)) {
+        float period = rec ? 1100.f : 2800.f, p = std::fmod((float)NowMs(), period) / period;
+        u.Circle(cx, cy, 5 + Ease(p) * 12, Alpha(dot, 0.5f * (1 - p)), false, 1.2f);
+        u.RequestFrame(u.th.motion == 2 ? 50 : 100);
+    }
+    u.Circle(cx, cy, 4.5f, dot);
     if (label > 0) u.Text({ix + 52, sr.y, kSideFull - ix - 60, 44}, st, kSmall, Alpha(u.th.sub, label));
     u.PopClip();
 }
@@ -242,8 +279,8 @@ void DrawQuickPanel(Ui& u, App& a, Rect pill) {
     u.Fill(r, u.th.card, 16); u.Stroke(r, u.th.line, 16);
     float px = r.x + 18, pw = w - 36, ry = r.y + 16, right = r.R() - 18;
     // instant replay on/off
-    u.Text({px, ry, pw - 120, 30}, L"INSTANT REPLAY", kSmallBold, u.th.sub);
-    u.Text({right - 110, ry, 46, 30}, g_draft.replay ? L"ON" : L"OFF", kSmallBold, u.th.sub, kRight);
+    u.Text({px, ry, pw - 120, 30}, L"INSTANT REPLAY", kLabel, u.th.sub);
+    u.Text({right - 110, ry, 46, 30}, g_draft.replay ? L"ON" : L"OFF", kLabel, u.th.sub, kRight);
     bool rep = g_draft.replay;
     if (u.Toggle(Ui::Id(L"q-replay"), {right - 52, ry, 52, 30}, &rep)) { g_draft.replay = rep; QuickCommit(a); }
     ry += 44;
@@ -255,7 +292,7 @@ void DrawQuickPanel(Ui& u, App& a, Rect pill) {
     bool found = !a.current_game.empty();
     u.Icon({box.x, box.y + 8, box.w, 28}, icon::Game, found ? u.th.ok : u.th.sub);
     u.Text({box.x + 10, box.y + 34, box.w - 20, 24}, found ? L"Recording " + a.current_game : L"Waiting for a game", kBody, u.th.text, kCenter);
-    u.Text({box.x + 10, box.y + 58, box.w - 20, 20}, found ? L"Settings for this game" : L"Click here if tao hasn't found your game", kSmall, u.th.sub, kCenter);
+    u.Text({box.x + 10, box.y + 58, box.w - 20, 20}, found ? L"Settings for this game" : L"Click here if tone deaf hasn't found your game", kSmall, u.th.sub, kCenter);
     if (bh && u.pressed) { g_quick = false; page::Go(page::kGames); }
     ry += 96;
     auto label = [&](wchar_t g, const std::wstring& s) { u.Icon({px - 4, ry, 28, 44}, g, u.th.text, kIconSmall); u.Text({px + 30, ry, 150, 44}, s, kBody, u.th.text); };
@@ -319,84 +356,136 @@ void DrawCaptionButtons(Ui& u) {
     }
 }
 
-// Startup screen: the cat ears over "TAO", a tail curling out of the O; shown ~1 s, then fades out.
-ComPtr<ID2D1Bitmap1> g_mark;
-bool SplashActive() { return g_opened_ms && NowMs() - g_opened_ms < 1700; }
+// Startup screen: the user's ASCII lily bouquet (assets/splash.bin, packed from their HTML export by
+// assets/make-splash.py) plays from nothing to full bloom in coloured characters while "tone deaf" decodes under it,
+// holds a moment, then falls apart and the app shows through. ~3.8 s; a click skips ahead; Appearance > Startup
+// animation turns it off. The frames are unpacked when the window opens and freed as soon as the splash ends.
+const int64_t kSplashMs = 3800, kFrameMs = 35;
+bool SplashActive() { return g_opened_ms && NowMs() - g_opened_ms < kSplashMs; }
+float Hash01(uint32_t h) { h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16; return (h & 0xFFFFFF) / 16777216.f; }
+struct SplashAnim { int cols = 0, rows = 0, frames = 0; std::vector<D2D1_COLOR_F> pal; wchar_t glyph[16]{}; std::vector<uint8_t> raw; const uint8_t* data = nullptr; } g_anim;
+bool LoadSplash() {
+    if (g_anim.data) return true;
+    HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(7), (LPCWSTR)RT_RCDATA);
+    const BYTE* src = r ? (const BYTE*)LockResource(LoadResource(nullptr, r)) : nullptr;
+    DECOMPRESSOR_HANDLE h = nullptr;
+    if (!src || !CreateDecompressor(COMPRESS_ALGORITHM_LZMS, nullptr, &h)) return false;
+    DWORD n = SizeofResource(nullptr, r);
+    SIZE_T need = 0;
+    Decompress(h, (PVOID)src, n, nullptr, 0, &need);   // asks for the unpacked size
+    g_anim.raw.resize(need);
+    bool ok = need > 28 && Decompress(h, (PVOID)src, n, g_anim.raw.data(), need, &need);
+    CloseDecompressor(h);
+    const uint8_t* p = g_anim.raw.data();
+    if (!ok || memcmp(p, "TDA1", 4)) { std::vector<uint8_t>().swap(g_anim.raw); return false; }
+    uint16_t v[4]; memcpy(v, p + 4, sizeof v);
+    g_anim.cols = v[0]; g_anim.rows = v[1]; g_anim.frames = v[2];
+    size_t off = 12;
+    g_anim.pal.clear();
+    for (int i = 0; i < v[3]; i++, off += 3) g_anim.pal.push_back({p[off] / 255.f, p[off + 1] / 255.f, p[off + 2] / 255.f, 1});
+    for (int i = 0; i < 16; i++) g_anim.glyph[i] = p[off + i];
+    off += 16;
+    if (!g_anim.frames || g_anim.pal.empty() || off + (size_t)g_anim.frames * g_anim.cols * g_anim.rows * 2 > g_anim.raw.size()) { std::vector<uint8_t>().swap(g_anim.raw); return false; }
+    g_anim.data = p + off;
+    return true;
+}
+void FreeSplash() { g_anim.data = nullptr; std::vector<uint8_t>().swap(g_anim.raw); }
 void DrawSplash(Ui& u) {
-    float t = (NowMs() - g_opened_ms) / 1000.f;
-    if (!SplashActive()) return;
-    float k = t < 1.1f ? 1.f : std::max(0.f, 1.f - (t - 1.1f) / 0.6f);   // opacity
+    if (!SplashActive()) { if (g_anim.data) FreeSplash(); return; }
+    if (u.pressed) { int64_t skip = NowMs() - (kSplashMs - 450); if (g_opened_ms > skip) g_opened_ms = skip; }
+    int64_t ms = NowMs() - g_opened_ms;
+    float t = ms / 1000.f, out = std::clamp((ms - (kSplashMs - 450)) / 450.f, 0.f, 1.f);
     u.RequestFrame(16);
-    ID2D1DeviceContext* dc = u.Dc();
-    float W = u.Width(), H = u.Height(), cx = W / 2, cy = H / 2;
-    u.Fill({0, 0, W, H}, Hex(0x02050A, k));
-    for (int side = 0; side < 2; side++) {   // soft blue glow at both edges
-        D2D1_GRADIENT_STOP st[2] = {{0, {0.05f, 0.35f, 0.75f, 0.55f * k}}, {1, {0.02f, 0.05f, 0.1f, 0}}};
-        ComPtr<ID2D1GradientStopCollection> sc; ComPtr<ID2D1RadialGradientBrush> rb;
-        dc->CreateGradientStopCollection(st, 2, &sc);
-        D2D1_POINT_2F c{side ? W + 40 : -40, cy};
-        if (sc && SUCCEEDED(dc->CreateRadialGradientBrush({c, {0, 0}, W * 0.35f, H * 0.6f}, sc.Get(), &rb))) dc->FillEllipse({c, W * 0.35f, H * 0.6f}, rb.Get());
+    float W = u.Width(), H = u.Height(), bottom = H * 0.62f;
+    u.Fill({0, 0, W, H}, Alpha(u.th.bg, 1 - out * out));
+    if (LoadSplash()) {
+        const SplashAnim& A = g_anim;
+        // cells keep the export's 6:10 shape; the font is sized so that one character advance is one cell
+        static ComPtr<IDWriteTextFormat> fmt;
+        static float fmt_size = 0, adv1 = 0;
+        wchar_t fam[64] = L"Consolas";
+        u.Fmt(kMono)->GetFontFamilyName(fam, 64);
+        if (!adv1) {
+            ComPtr<IDWriteTextFormat> f10; ComPtr<IDWriteTextLayout> l; DWRITE_TEXT_METRICS m{};
+            if (SUCCEEDED(u.Dw()->CreateTextFormat(fam, nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 10, L"en-us", &f10)) &&
+                SUCCEEDED(u.Dw()->CreateTextLayout(L"0000000000", 10, f10.Get(), 1000, 100, &l))) l->GetMetrics(&m);
+            adv1 = m.widthIncludingTrailingWhitespace > 0 ? m.widthIncludingTrailingWhitespace / 100 : 0.55f;
+        }
+        float lh = std::min(H * 0.66f / A.rows, W * 0.9f / A.cols / 0.6f), adv = lh * 0.6f, fs = adv / adv1;
+        if (!fmt || std::fabs(fs - fmt_size) > 0.05f) {
+            fmt.Reset();
+            if (FAILED(u.Dw()->CreateTextFormat(fam, nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fs, L"en-us", &fmt))) return;
+            fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            fmt_size = fs;
+        }
+        float x0 = (W - A.cols * adv) / 2, y0 = H * 0.05f;
+        int f = std::min(A.frames - 1, (int)(ms / kFrameMs));
+        size_t cells = (size_t)A.cols * A.rows;
+        const uint8_t* gl = A.data + (size_t)f * cells * 2, *cl = gl + cells;
+        std::vector<ComPtr<ID2D1SolidColorBrush>> br(A.pal.size());
+        for (size_t k = 0; k < br.size(); k++) { D2D1_COLOR_F c = A.pal[k]; c.a = 1 - out; u.Dc()->CreateSolidColorBrush(c, &br[k]); }
+        std::wstring row(A.cols, L' ');
+        for (int j = 0; j < A.rows; j++) {   // one text layout per row; each run of one colour gets its brush
+            const uint8_t* g = gl + (size_t)j * A.cols, *c = cl + (size_t)j * A.cols;
+            int first = -1;
+            for (int i = 0; i < A.cols; i++) {
+                bool keep = g[i] && !(out > 0 && Hash01((uint32_t)(j * A.cols + i) * 2654435761u) < out * 1.2f);   // falls apart at random
+                row[i] = keep ? A.glyph[g[i] & 15] : L' ';
+                if (keep && first < 0) first = i;
+            }
+            if (first < 0) continue;
+            ComPtr<IDWriteTextLayout> lay;
+            if (FAILED(u.Dw()->CreateTextLayout(row.c_str(), (UINT32)A.cols, fmt.Get(), A.cols * adv + 64, lh * 2, &lay))) continue;
+            for (int i = first; i < A.cols;) {
+                if (row[i] == L' ') { i++; continue; }
+                int s = i;
+                while (i < A.cols && row[i] != L' ' && c[i] == c[s]) i++;
+                if (c[s] < br.size()) lay->SetDrawingEffect(br[c[s]].Get(), {(UINT32)s, (UINT32)(i - s)});
+            }
+            u.Dc()->DrawTextLayout({x0, y0 + j * lh}, lay.Get(), br[0].Get());
+        }
+        bottom = y0 + A.rows * lh;
     }
-    if (!g_mark) g_mark = u.LoadBitmapRes(4);
-    ComPtr<IDWriteTextFormat> big;
-    u.Dw()->CreateTextFormat(L"Segoe UI Variable Display", nullptr, DWRITE_FONT_WEIGHT_EXTRA_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 110, L"en-us", &big);
-    if (!big) return;
-    ComPtr<IDWriteTextLayout> lay;
-    u.Dw()->CreateTextLayout(L"tao", 3, big.Get(), 2000, 200, &lay);
-    DWRITE_TEXT_METRICS m{}; if (lay) lay->GetMetrics(&m);
-    float tx = cx - m.width / 2, ty = cy - m.height / 2 + 30;
-    if (g_mark) {
-        D2D1_SIZE_F s = g_mark->GetSize();
-        float mw = m.width * 0.7f, mh = s.width > 0 ? mw * s.height / s.width : 0;   // lowercase: the ears sit on "ao", clear of the t
-        u.Image({cx + m.width * 0.11f - mw / 2, ty - mh + 64, mw, mh}, g_mark.Get(), k, false);
-    }
-    ComPtr<ID2D1SolidColorBrush> br; dc->CreateSolidColorBrush({0.96f, 0.98f, 1.f, k}, &br);
-    if (lay && br) dc->DrawTextLayout({tx, ty}, lay.Get(), br.Get());
-    // the tail: out of the o's right side, curling up
-    ComPtr<ID2D1Factory> f; dc->GetFactory(&f);
-    ComPtr<ID2D1PathGeometry> tail; ComPtr<ID2D1GeometrySink> sk;
-    float ox = tx + m.width - 6, oy = ty + m.height * 0.70f;
-    if (f && SUCCEEDED(f->CreatePathGeometry(&tail)) && SUCCEEDED(tail->Open(&sk))) {
-        sk->BeginFigure({ox, oy}, D2D1_FIGURE_BEGIN_HOLLOW);
-        sk->AddBezier({{ox + 46, oy + 14}, {ox + 70, oy - 30}, {ox + 52, oy - 62}});
-        sk->AddBezier({{ox + 42, oy - 80}, {ox + 22, oy - 72}, {ox + 30, oy - 58}});
-        sk->EndFigure(D2D1_FIGURE_END_OPEN);
-        sk->Close();
-        ComPtr<ID2D1StrokeStyle> round;
-        D2D1_STROKE_STYLE_PROPERTIES sp{D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND};
-        f->CreateStrokeStyle(sp, nullptr, 0, &round);
-        dc->DrawGeometry(tail.Get(), br.Get(), 11, round.Get());
+    if (t > 0.4f) {
+        float wk = std::clamp((t - 0.4f) / 0.9f, 0.f, 1.f), wy = bottom + 6;
+        u.Text({0, wy, W, 76}, Ui::Scramble(L"tone deaf", wk, 11), kDisplay, Alpha(u.th.text, 1 - out), kCenter);
+        u.Text({0, wy + 76, W, 18}, L"INSTANT REPLAY", kLabel, Alpha(u.th.sub, wk * (1 - out)), kCenter);
+        u.Fill({W / 2 - 60, wy + 100, 120 * std::min(1.f, ms / (float)(kSplashMs - 450)), 1}, Alpha(u.th.accent, 0.8f * (1 - out)));   // loading hairline
     }
 }
 
-// Top left: what TAO is recording + the save key; click for the quick panel.
+// Top left: what tone deaf is recording (click: the quick panel), the clip length and save key as key caps, and the
+// last second of sound as thin bars.
 void DrawStatusBar(Ui& u, App& a, float left) {
     bool game_mode = g_draft.source == L"window";
     std::wstring status = !a.engine_on || !a.s.replay ? L"Replay off" : !a.current_game.empty() ? a.current_game
                         : game_mode ? L"Waiting for a game" : L"Recording the screen";
-    float y = 7, h = 34;
+    float y = 8, h = 32;
     int style = a.s.top_style;   // 0 pill, 1 a cat hangs down from the top of the window at the pill's left end, 2 one bar across the whole top
     bool cat = style == 1;
-    if (style == 2) u.Fill({left + 8, -20, u.Width() - left - 8 - 146, kTopH - 2 + 20}, u.th.card, 20);   // only its bottom corners show
+    if (style == 2) u.Fill({left + 8, -20, u.Width() - left - 8 - 146, kTopH - 2 + 20}, u.th.card, 14);   // only its bottom corners show
     const float cat_h = 44, cat_w = cat_h * 198 / 128;   // the photo's own proportions
-    Rect pill{left + (cat ? 8 + cat_w - 16 : 16.f), y, std::min(280.f, u.TextWidth(status, kBody) + (cat ? 40.f : 58.f)), h};
+    Rect pill{left + (cat ? 8 + cat_w - 16 : 16.f), y, std::min(280.f, u.TextWidth(status, kBody) + (cat ? 40.f : 54.f)), h};
     bool hv = u.Hover(pill);
     if (hv) { u.hand = true; u.Tooltip(L"Recorder"); }
-    if (style != 2 || hv || g_quick) u.Fill(pill, g_quick || hv ? u.th.hover : cat ? Hex(0x1E1E24) : u.th.card, cat ? h / 2 : 12);
+    if (style != 2 || hv || g_quick) {
+        u.Fill(pill, g_quick || hv ? u.th.hover : cat ? Hex(0x1E1E24) : Alpha(u.th.card, 0.92f), cat ? h / 2 : 10);
+        if (!cat) u.Stroke(pill, g_quick ? Alpha(u.th.accent, 0.7f) : u.th.line, 10);
+    }
     if (cat) {
         if (ID2D1Bitmap* b = page::CatPhoto(u, 6)) u.Image({left + 8, 0, cat_w, cat_h}, b, 1, false);   // hangs from the window's top edge, over the pill's end
         u.Text({pill.x + 22, y, pill.w - 28, h}, status, kBody, u.th.text);
     } else {
         u.Icon({pill.x + 8, y, 28, h}, game_mode || !a.current_game.empty() ? icon::Game : icon::Monitor, !a.current_game.empty() ? u.th.ok : u.th.sub, kIconSmall);
-        u.Text({pill.x + 40, y, pill.w - 48, h}, status, kBody, u.th.text);
+        u.Text({pill.x + 38, y, pill.w - 46, h}, status, kBody, u.th.text);
     }
     if (hv && u.pressed) g_quick = !g_quick;
     g_top_controls.push_back(pill);
-    float cx = pill.R() + 14;
-    std::wstring clip = L"Clip " + std::to_wstring(a.Effective().seconds) + L"s";
-    u.Text({cx, y, 120, h}, clip, kBody, u.th.sub);
-    cx += u.TextWidth(clip, kBody) + 10;
-    std::vector<std::wstring> keys;   // "Alt+F11" -> [Alt] [F11]  ("Num+" keeps its plus)
+    float cx = pill.R() + 16;
+    std::wstring clip = L"CLIP " + std::to_wstring(a.Effective().seconds) + L"S";
+    u.Text({cx, y, 120, h}, clip, kLabel, u.th.sub);
+    cx += u.TextWidth(clip, kLabel) + 10;
+    std::vector<std::wstring> keys;   // "Alt+F11" -> [ALT] [F11]  ("Num+" keeps its plus)
     std::wstring hk = a.s.Hotkey(L"save");
     for (size_t p = 0; p < hk.size();) {
         size_t q = hk.find(L'+', p);
@@ -405,10 +494,23 @@ void DrawStatusBar(Ui& u, App& a, float left) {
         keys.push_back(hk.substr(p, q - p)); p = q + 1;
     }
     for (auto& k : keys) {
-        float kw = std::max(34.f, u.TextWidth(k, kSmallBold) + 18);
-        u.Fill({cx, y + 2, kw, h - 4}, u.th.card2, 9);
-        u.Text({cx, y + 2, kw, h - 4}, k, kSmallBold, u.th.text, kCenter);
-        cx += kw + 6;
+        for (auto& ch : k) ch = (wchar_t)towupper(ch);
+        float kw = std::max(30.f, u.TextWidth(k, kLabel) + 16);
+        Rect kr{cx, y + 4, kw, h - 8};
+        u.Fill(kr, u.th.card2, 6); u.Stroke(kr, u.th.line, 6);
+        u.Text(kr, k, kLabel, u.th.text, kCenter);
+        cx += kw + 5;
+    }
+    if (a.engine_on) {   // desktop + mic level over the last second
+        static float hist[18] = {};
+        static int64_t last = 0;
+        if (NowMs() - last >= 55) { last = NowMs(); memmove(hist, hist + 1, sizeof hist - sizeof *hist); hist[17] = std::max(a.sys.level.load(), a.mic.level.load()); }
+        cx += 12;
+        for (int i = 0; i < 18; i++) {
+            float bh = 2 + std::min(1.f, std::sqrt(hist[i])) * 18;
+            u.Fill({cx + i * 4.f, y + h / 2 - bh / 2, 2, bh}, Alpha(u.th.accent, 0.3f + 0.7f * i / 17.f), 1);
+        }
+        if (page::Alive(u)) u.RequestFrame(60);
     }
     if (g_quick) DrawQuickPanel(u, a, pill);
 }
@@ -433,14 +535,28 @@ void Render() {
     if (busy) return;
     struct Busy { Busy() { busy = true; } ~Busy() { busy = false; } } guard;
     Ui& u = g_ui;
-    if (!g_wnd || !u.BeginFrame()) return;
+    if (!g_wnd) return;
     App& a = TheApp();
-    u.th.accent = Hex(ParseHex(a.s.accent, 0x7C6CF6));
+    Theme th = ThemeFor(a.s.ui_tone);   // Appearance: tone, accent, corners, motion
+    th.accent = Hex(ParseHex(a.s.accent, 0x4C7DFF));
+    th.accent2 = Mix(th.accent, Hex(0xFFFFFF), 0.35f);
+    th.round = a.s.ui_round ? 1.f : 0.45f;
+    th.motion = a.s.ui_motion;
+    u.th = th;
+    if (!u.BeginFrame()) return;
+    u.SetHeadFont(a.s.ui_font);
     if (!g_pending) g_draft = a.s;  // follow changes made elsewhere (tray, hotkeys, game detection)
-    if (ID2D1Bitmap* bg = a.s.bg_picture ? BackgroundPicture(u, a.s.bg_image) : nullptr) {   // frosted glass: faint, blurred, dimmed
-        u.Image({0, 0, u.Width(), u.Height()}, bg, 0.42f, true);
+    bool alive = page::Alive(u);
+    ID2D1Bitmap* bgpic = a.s.bg_picture ? BackgroundPicture(u, a.s.bg_image) : nullptr;
+    if (bgpic) {   // faint and dimmed
+        u.Image({0, 0, u.Width(), u.Height()}, bgpic, 0.42f, true);
         u.Fill({0, 0, u.Width(), u.Height()}, Hex(0x000000, 0.25f));
-    } else if (a.s.bg_gradient) u.Gradient({0, 0, u.Width(), u.Height()}, Hex(0x000000), Mix(Hex(0x000000), u.th.accent, 0.28f), 0, true);
+    } else if (a.s.bg_gradient) u.Gradient({0, 0, u.Width(), u.Height()}, u.th.bg, Mix(u.th.bg, u.th.accent, 0.22f), 0, true);
+    if (a.s.ui_ascii && !bgpic) {   // the drifting ASCII field; it only moves while this window is in front
+        u.AsciiField({0, 0, u.Width(), u.Height()}, 0.4f, alive);
+        u.Gradient({kSideRail, 0, u.Width() - kSideRail, u.Height()}, Alpha(u.th.bg, 0.95f), Alpha(u.th.bg, 0.1f));   // fades out toward the text side: texture at the edge, never behind words
+        if (alive) u.RequestFrame(u.th.motion == 2 ? 125 : 250);
+    }
     // Icon rail; with "open on hover" it slides open over the page while the mouse is on it.
     bool hover = a.s.sidebar_hover;
     float side = kSideRail;
@@ -463,6 +579,10 @@ void Render() {
     page::Ctx c{u, a, area, g_draft};
     bool blocked = u.block_input;
     u.block_input = blocked || over_side;   // the open sidebar covers the page: the page mustn't react under it
+    static int shown = -1;   // page transition: the new page rises 14 px and fades in
+    if (shown != (int)g_page) { shown = (int)g_page; g_page_t0 = NowMs(); }
+    float pk = u.th.motion ? Ease((NowMs() - g_page_t0) / 300.f) : 1.f;
+    if (pk < 1) { u.RequestFrame(); u.PushOffset(0, (1 - pk) * 14); }
     switch (g_page) {
     case page::kHome: page::Home(c); break;
     case page::kClips: page::Clips(c); break;
@@ -472,6 +592,7 @@ void Render() {
     case page::kPerf: page::Perf(c); break;
     default: break;
     }
+    if (pk < 1) { u.PopOffset(); u.Fill(area, Alpha(u.th.bg, (1 - pk) * 0.9f)); }
     u.layer = 0;
     DrawPendingBar(u, a, area);
     u.layer = page::PreviewIsOpen() ? 0 : 9;
@@ -537,12 +658,12 @@ void OpenMainWindow(int pg) {
     float s = dpi / 96.f;
     int W = std::min((int)(1320 * s), (int)(mi.rcWork.right - mi.rcWork.left) - 40), H = std::min((int)(840 * s), (int)(mi.rcWork.bottom - mi.rcWork.top) - 40);
     int X = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - W) / 2, Y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - H) / 2;
-    g_wnd = CreateWindowExW(WS_EX_ACCEPTFILES, L"TAO.window", L"tao", WS_OVERLAPPEDWINDOW, X, Y, W, H, nullptr, nullptr, inst, nullptr);
+    g_wnd = CreateWindowExW(WS_EX_ACCEPTFILES, L"TAO.window", L"tone deaf", WS_OVERLAPPEDWINDOW, X, Y, W, H, nullptr, nullptr, inst, nullptr);
     BOOL dark = TRUE; DwmSetWindowAttribute(g_wnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
     int corners = 2; DwmSetWindowAttribute(g_wnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE: round */, &corners, sizeof corners);
-    COLORREF border = RGB(0x24, 0x24, 0x28); DwmSetWindowAttribute(g_wnd, 34 /* DWMWA_BORDER_COLOR */, &border, sizeof border);
+    COLORREF border = RGB(0x26, 0x2A, 0x33); DwmSetWindowAttribute(g_wnd, 34 /* DWMWA_BORDER_COLOR */, &border, sizeof border);
     SetWindowPos(g_wnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);   // apply the frameless layout
-    g_opened_ms = NowMs();
+    g_opened_ms = TheApp().s.ui_splash ? NowMs() : 0;
     if (!g_ui.Init(g_wnd)) { Log("UI init failed"); DestroyWindow(g_wnd); g_wnd = nullptr; return; }
     g_draft = TheApp().s;
     ShowWindow(g_wnd, SW_SHOW);
@@ -571,20 +692,44 @@ const NavItem* Nav() { return kNav; }
 void Go(Page p) { if (g_page == kPerf && p != kPerf) PerfRelease(); g_page = p; g_ui.focus = 0; g_ui.top_layer = 0; MainWindowRefresh(); }
 Page Current() { return g_page; }
 
+bool Alive(Ui& u) { return g_active && u.th.motion > 0; }
+int64_t PageEnteredMs() { return g_page_t0; }
+
+// Page title: decodes out of random characters as the page comes in, with its number in the accent colour beside it
+// and a short accent rule growing under it.
 void Header(Ui& u, Rect r, const std::wstring& title, const std::wstring& sub) {
-    u.Text({r.x, r.y, r.w, 36}, title, kTitle, u.th.text);
-    if (!sub.empty()) u.Text({r.x, r.y + 38, r.w, 22}, sub, kBody, u.th.sub);
+    float k = u.th.motion ? std::clamp((NowMs() - g_page_t0) / 450.f, 0.f, 1.f) : 1.f;
+    if (k < 1) u.RequestFrame(33);
+    u.Text({r.x, r.y - 6, r.w, 46}, Ui::Scramble(title, k, (uint32_t)g_page), kTitle, u.th.text);
+    wchar_t idx[8]; swprintf(idx, 8, L"/%02d", (int)g_page + 1);
+    u.Text({r.x + u.TextWidth(title, kTitle) + 8, r.y - 1, 48, 16}, idx, kLabel, u.th.accent);
+    u.Fill({r.x, r.y + 40, 24 * Ease(k), 2}, u.th.accent);
+    if (!sub.empty()) u.Text({r.x, r.y + 44, r.w, 22}, sub, kBody, u.th.sub);
 }
 
+// Cards: flat, hairline edge; hovered ones get an accent edge and registration ticks just outside their corners.
 Rect Card(Ui& u, Rect r, bool hover) {
     float glass = TheApp().s.bg_picture && !TheApp().s.bg_image.empty() ? 0.72f : 1.f;   // cards let the picture through
-    u.Fill(r, Alpha(hover ? Mix(u.th.card, u.th.hover, 0.35f) : u.th.card, glass), 16);
-    u.Stroke(r, Alpha(u.th.line, 0.45f), 16);
+    u.Fill(r, Alpha(hover ? Mix(u.th.card, u.th.hover, 0.35f) : u.th.card, glass), 14);
+    u.Stroke(r, hover ? Alpha(u.th.accent, 0.55f) : Alpha(u.th.line, 0.85f), 14);
+    if (hover) {
+        const float L = 7, o = 4;
+        Color c = u.th.accent;
+        u.Line(r.x - o, r.y - o, r.x - o + L, r.y - o, c); u.Line(r.x - o, r.y - o, r.x - o, r.y - o + L, c);
+        u.Line(r.R() + o, r.y - o, r.R() + o - L, r.y - o, c); u.Line(r.R() + o, r.y - o, r.R() + o, r.y - o + L, c);
+        u.Line(r.x - o, r.B() + o, r.x - o + L, r.B() + o, c); u.Line(r.x - o, r.B() + o, r.x - o, r.B() + o - L, c);
+        u.Line(r.R() + o, r.B() + o, r.R() + o - L, r.B() + o, c); u.Line(r.R() + o, r.B() + o, r.R() + o, r.B() + o - L, c);
+    }
     return r;
 }
 
+// Section titles are small mono captions with a hairline running to the right edge.
 float Section(Ui& u, float x, float y, float w, const std::wstring& title, const std::wstring& sub) {
-    u.Text({x, y, w, 26}, title, kHeading, u.th.text);
+    std::wstring t = title;
+    for (auto& ch : t) ch = (wchar_t)towupper(ch);
+    float tw = u.TextWidth(t, kLabel);
+    u.Text({x, y + 3, tw + 4, 20}, t, kLabel, u.th.sub);
+    u.Line(x + tw + 14, y + 13.5f, x + w, y + 13.5f, u.th.line);
     if (sub.empty()) return y + 34;
     u.Text({x, y + 26, w, 20}, sub, kSmall, u.th.sub);
     return y + 54;
@@ -632,8 +777,8 @@ void EndScroll(Ui& u, uint64_t id, float content_bottom) {
 void ScrollTo(uint64_t id, float y) { g_scroll[id].first = y; }
 
 void Pill(Ui& u, Rect r, const std::wstring& text, Color c) {
-    u.Fill(r, Alpha(c, 0.16f), r.h / 2);
-    u.Text(r, text, kSmallBold, c, kCenter);
+    u.Fill(r, Alpha(Mix(Hex(0x000000), c, 0.14f), 0.78f), 4);
+    u.Text(r, text, kLabel, c, kCenter);
 }
 
 void Spark(Ui& u, Rect r, const std::vector<float>& v, Color c, float max_v) {
@@ -671,7 +816,7 @@ ID2D1Bitmap* Thumb(Ui& u, const std::wstring& clip) {
 
 
 ID2D1Bitmap* CatPhoto(Ui& u, int res) { auto& b = g_cats[res == 6]; if (!b) b = u.LoadBitmapRes(res); return b.Get(); }
-void DropBitmaps() { g_thumbs.clear(); g_thumb_miss.clear(); g_logo.Reset(); g_mark.Reset(); g_cats[0].Reset(); g_cats[1].Reset(); g_bgpic.Reset(); g_bgpic_path.clear(); g_quick = false; }
+void DropBitmaps() { g_thumbs.clear(); g_thumb_miss.clear(); g_logo.Reset(); g_cats[0].Reset(); g_cats[1].Reset(); g_bgpic.Reset(); g_bgpic_path.clear(); g_quick = false; FreeSplash(); }
 
 bool NeedsRestart(const Settings& o, const Settings& s) {
     return o.fps != s.fps || o.width != s.width || o.height != s.height || o.video_kbps != s.video_kbps || o.keyframe_sec != s.keyframe_sec ||
@@ -796,7 +941,7 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
     RegisterClassExW(&wc);
     RECT mr{};   // on the recorded display, like a real window on the screen being recorded (same GPU)
     DisplayRect(TheApp().s.monitor, &mr);
-    g_wnd = CreateWindowExW(0, L"TAO.window", L"tao", WS_OVERLAPPEDWINDOW, mr.left, mr.top, 1320, 860, nullptr, nullptr, inst, nullptr);
+    g_wnd = CreateWindowExW(0, L"TAO.window", L"tone deaf", WS_OVERLAPPEDWINDOW, mr.left, mr.top, 1320, 860, nullptr, nullptr, inst, nullptr);
     if (!g_ui.Init(g_wnd)) { Log("uishots: UI init failed"); return; }
     g_draft = TheApp().s;
     Library::Get().Rescan();
@@ -855,7 +1000,7 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
         SetWindowPos(g_wnd, nullptr, 0, 0, 1320, 860, SWP_NOMOVE | SWP_NOZORDER);
         TheApp().s.input = saved; page::SettingsTab(0);
     }
-    g_page = page::kHome; g_opened_ms = NowMs() - 300; shoot(L"splash", 2); g_opened_ms = 0;   // the startup screen
+    g_page = page::kHome; g_opened_ms = NowMs() - 2900; shoot(L"splash", 2); g_opened_ms = 0;   // the startup screen, bouquet in bloom and the name decoded
     g_quick = true; shoot(L"quick_panel", 8); g_quick = false;   // the recorder panel under the status pill
     {   // cat variants (previews for the user to pick from)
         Settings& st = TheApp().s; int ts = st.top_style, hc = st.home_cat;
@@ -865,8 +1010,8 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
     }
     PopupMenuImage({{11, L"Rename", icon::Rename}, {13, L"Delete", icon::Delete, L"Del", false, true}, {1, L"Edit", icon::Edit},
                     {3, L"Show in folder", icon::Folder}, {4, L"Copy", icon::Copy, L"Ctrl+C"}}, dir + L"\\menu_clip.png");
-    PopupMenuImage({{1, L"Open tao", 0xE80F}, {0, L"", 0, L"", true}, {2, L"Save last 30 s", 0xE74E, L"Alt+F11"}, {3, L"Start recording", 0xE7C8, L"Ctrl+Alt+F9"},
-                    {4, L"Take screenshot", 0xE722, L"Alt+F8"}, {5, L"Open clips folder", 0xE8B7}, {0, L"", 0, L"", true}, {6, L"Exit tao", 0xE7E8}}, dir + L"\\menu_tray.png");
+    PopupMenuImage({{1, L"Open tone deaf", 0xE80F}, {0, L"", 0, L"", true}, {2, L"Save last 30 s", 0xE74E, L"Alt+F11"}, {3, L"Start recording", 0xE7C8, L"Ctrl+Alt+F9"},
+                    {4, L"Take screenshot", 0xE722, L"Alt+F8"}, {5, L"Open clips folder", 0xE8B7}, {0, L"", 0, L"", true}, {6, L"Exit tone deaf", 0xE7E8}}, dir + L"\\menu_tray.png");
     if (!clip.empty()) { page::PreviewOpen(clip); shoot(L"clip_preview", 20); page::PreviewClose(); }
     // hover sidebar, opened (mouse over the rail) on the Home page
     App& a = TheApp(); bool was = a.s.sidebar_hover;
@@ -879,7 +1024,7 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
     DestroyWindow(g_wnd);
     mem(L"window closed");
     for (int k = 1; k <= 2 && !clip.empty(); k++) {   // reopen: memory that grows each time is a leak, not a one-time cost
-        g_wnd = CreateWindowExW(0, L"TAO.window", L"tao", WS_OVERLAPPEDWINDOW, mr.left, mr.top, 1320, 860, nullptr, nullptr, inst, nullptr);
+        g_wnd = CreateWindowExW(0, L"TAO.window", L"tone deaf", WS_OVERLAPPEDWINDOW, mr.left, mr.top, 1320, 860, nullptr, nullptr, inst, nullptr);
         if (!g_ui.Init(g_wnd)) break;
         g_page = page::kEditor; page::EditorOpen(clip);
         shoot(L"reopen editor " + std::to_wstring(k), 25);

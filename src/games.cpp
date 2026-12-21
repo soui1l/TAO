@@ -179,7 +179,7 @@ void PolicyTick() {
         if (a.game_audio) a.game_audio->SetGain(pause ? 0.f : a.s.game_vol / 100.f);
         if (a.discord_audio) a.discord_audio->SetGain(pause ? 0.f : a.s.discord_vol / 100.f);
         if (pause) a.PauseRecording(); else a.ResumeRecording();
-        a.Notify(pause ? L"tao paused" : L"tao resumed", pause ? (privacy ? L"A privacy app is in front: nothing is being recorded." : L"No activity: recording paused until you're back.")
+        a.Notify(pause ? L"tone deaf paused" : L"tone deaf resumed", pause ? (privacy ? L"A privacy app is in front: nothing is being recorded." : L"No activity: recording paused until you're back.")
                                                : L"Recording again.");
         MainWindowRefresh();
     }

@@ -20,6 +20,7 @@
 
 namespace ui {
 using Microsoft::WRL::ComPtr;
+int64_t NowMs();
 
 struct Color { float r = 0, g = 0, b = 0, a = 1; };
 constexpr Color Hex(uint32_t rgb, float a = 1) { return {((rgb >> 16) & 255) / 255.f, ((rgb >> 8) & 255) / 255.f, (rgb & 255) / 255.f, a}; }
@@ -38,7 +39,7 @@ struct Rect {
     Rect Top(float hh) const { return {x, y, w, hh}; }
 };
 
-enum Font { kBody, kBodyBold, kSmall, kSmallBold, kTitle, kHeading, kBig, kIcon, kIconSmall, kIconBig, kMono, kFontCount };
+enum Font { kBody, kBodyBold, kSmall, kSmallBold, kTitle, kHeading, kBig, kIcon, kIconSmall, kIconBig, kMono, kLabel, kDisplay, kFontCount };   // kLabel: small mono caps with tracking; kDisplay: the big Home headline
 enum Align { kLeft, kCenter, kRight };
 
 // Segoe Fluent Icons / Segoe MDL2 Assets code points (fonts built into Windows 10/11).
@@ -56,11 +57,15 @@ constexpr wchar_t Home = 0xE80F, Video = 0xE714, Edit = 0xE70F, Game = 0xE7FC, R
                   Transition = 0xE8AB, Chat = 0xE8BD, Prev = 0xE892, Next = 0xE893, FrameBack = 0xE76B, FrameFwd = 0xE76C, Open = 0xE8E5;
 }
 
-struct Theme {
-    Color bg = Hex(0x000000), side = Hex(0x0B0B0D), card = Hex(0x141417), card2 = Hex(0x1C1C21), hover = Hex(0x26262D),
-          line = Hex(0x27272E), text = Hex(0xE9EBF1), sub = Hex(0x8C92A3), faint = Hex(0x5C6273), accent = Hex(0x7C6CF6),
-          accent2 = Hex(0x2EC5F0), danger = Hex(0xF0566A), ok = Hex(0x3FD08A), warn = Hex(0xF5B53D);
+struct Theme {   // "ink": near-black, warm off-white type, one sharp accent; hairlines instead of heavy boxes
+    Color bg = Hex(0x0A0B0D), side = Hex(0x0A0B0D), card = Hex(0x111318), card2 = Hex(0x171A20), hover = Hex(0x1E222A),
+          line = Hex(0x262A33), text = Hex(0xECEAE4), sub = Hex(0x949AA4), faint = Hex(0x6A707A), accent = Hex(0x4C7DFF),
+          accent2 = Hex(0x8FB0FF), danger = Hex(0xFF5A4E), ok = Hex(0x6BD49A), warn = Hex(0xF2B84B);
+    float round = 0.45f;   // corner radius scale (Appearance > Corners): 0.45 sharp, 1 soft
+    int motion = 2;        // 0 off, 1 calm, 2 full
 };
+Theme ThemeFor(int tone);   // 0 ink, 1 graphite, 2 midnight
+float Ease(float t);        // 0..1 -> eased 0..1 (cubic out)
 
 class Ui {
 public:
@@ -111,6 +116,12 @@ public:
     void Icon(Rect r, wchar_t glyph, Color c, Font f = kIcon) { Text(r, std::wstring(1, glyph), f, c, kCenter); }
     float TextWidth(const std::wstring& s, Font f);
     float TextHeight(const std::wstring& s, Font f, float width);
+    void SetHeadFont(int style);   // titles/headings/big numbers: 0 condensed (Bahnschrift), 1 grotesk (Segoe UI Variable Display), 2 mono
+    // ASCII: a slowly drifting field of characters (redrawn ~8x a second into a cached bitmap, then just blitted), and a
+    // "decoding" effect for text (k 0..1: random glyphs resolving left to right)
+    void AsciiField(Rect r, float opacity, bool live);
+    static std::wstring Scramble(const std::wstring& s, float k, uint32_t seed = 0);
+    IDWriteTextFormat* Fmt(Font f) { return fmt_[f].Get(); }
     void Image(Rect r, ID2D1Bitmap* bmp, float opacity = 1, bool cover = true, float radius = 0);
     void Svg(Rect r, const char* svg);   // vector picture (SVG text, scaled to r by its viewBox); the string must outlive the window
     void Polyline(const std::vector<D2D1_POINT_2F>& pts, Color c, float width = 1.5f, bool fill_below = false, float base_y = 0);
@@ -146,7 +157,7 @@ public:
     void Progress(Rect r, float v);
     // ---- modal confirm dialog: draw with Modal(); true while open ----
     struct ModalBox { std::wstring title, text, ok = L"OK", cancel = L"Cancel"; bool danger = false; std::function<void()> on_ok; };
-    void ShowModal(ModalBox m) { modal_ = std::move(m); modal_open_ = true; }
+    void ShowModal(ModalBox m) { modal_ = std::move(m); modal_open_ = true; modal_t0_ = NowMs(); }
     bool ModalOpen() const { return modal_open_; }
     void FocusEnd(uint64_t id) { focus = id; caret_ = (size_t)-1; }   // focus a text box with the caret after its text
 
@@ -170,6 +181,10 @@ private:
     ComPtr<IDWriteInlineObject> ellipsis_[kFontCount];
     ComPtr<IDWriteTextLayout> layout_;
     ComPtr<IWICImagingFactory> wic_;
+    ComPtr<ID2D1Bitmap1> field_;       // cached ASCII field
+    int64_t field_ms_ = 0;
+    int head_style_ = -1;
+    int64_t modal_t0_ = 0;
     std::vector<std::pair<const char*, ComPtr<ID2D1SvgDocument>>> svgs_;
     float w_ = 0, h_ = 0, dpi_ = 96, dt_ = 0;
     int64_t last_qpc_ = 0;
@@ -179,11 +194,11 @@ private:
     std::vector<std::pair<float, float>> offsets_;
     float ox_ = 0, oy_ = 0;               // current total offset
     // popup (dropdown list)
-    struct Popup { uint64_t id = 0; Rect r; std::vector<std::wstring> items; int sel = -1, result = -1; bool open = false; } popup_;
+    struct Popup { uint64_t id = 0; Rect r; std::vector<std::wstring> items; int sel = -1, result = -1; bool open = false; int64_t t0 = 0; } popup_;
     std::wstring tip_, shown_tip_;
     float tip_x_ = 0, tip_y_ = 0;
     int64_t tip_since_ = 0;
-    struct ToastMsg { std::wstring text; bool error; int64_t until; };
+    struct ToastMsg { std::wstring text; bool error; int64_t until, t0; };
     std::vector<ToastMsg> toasts_;
     ModalBox modal_;
     bool modal_open_ = false;
@@ -195,7 +210,6 @@ private:
     int64_t caret_t0_ = 0;
 };
 
-int64_t NowMs();
 std::wstring FormatBytes(uint64_t b);
 std::wstring FormatDuration(double seconds);  // 1:05, 1:02:03
 }  // namespace ui

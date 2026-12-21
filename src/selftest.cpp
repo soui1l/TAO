@@ -198,7 +198,7 @@ int SelfTest(App& a, const std::wstring& out) {
         p.segs.push_back({path, 0.5, 2.5, 1});
         p.segs.push_back({path, 3.0, 4.0, 2.0f});
         p.transition = 2; p.trans_dur = 0.4f;
-        TextItem tx; tx.text = L"tao self-test"; tx.start = 0.2; tx.end = 1.5; p.texts.push_back(tx);
+        TextItem tx; tx.text = L"tone deaf self-test"; tx.start = 0.2; tx.end = 1.5; p.texts.push_back(tx);
         p.brightness = 0.1f; p.filter = 3; p.fade_out = 0.3f;
         ExportSettings xs; xs.width = 1280; xs.height = 720; xs.fps = 30; xs.path = T + L"tao_selftest_export.mp4";
         DeleteFileW(xs.path.c_str());

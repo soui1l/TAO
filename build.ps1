@@ -17,7 +17,7 @@ clang++ -O2 -std=c++20 -static -mwindows -municode -D_WIN32_WINNT=0x0A00 -DWINVE
     src\ui\ui.cpp src\ui\window.cpp src\ui\page_home.cpp src\ui\page_clips.cpp src\ui\page_editor.cpp src\ui\page_games.cpp `
     src\ui\page_settings.cpp src\ui\colorpick.cpp src\ui\page_perf.cpp build\tao.res.o -o $Out `
     -ld3d11 -ldxgi -ld2d1 -ldwrite -lwindowscodecs -ldwmapi -lshcore -lpdh -lbcrypt -lversion `
-    -lmfplat -lmf -lmfreadwrite -lmfuuid -lole32 -loleaut32 -luuid -lshell32 -lshlwapi -luser32 -lgdi32 -lpsapi -lstrmiids -ldxguid -lruntimeobject -lmmdevapi -lwinmm -ld3dcompiler -lwinhttp -lcrypt32
+    -lmfplat -lmf -lmfreadwrite -lmfuuid -lole32 -loleaut32 -luuid -lshell32 -lshlwapi -luser32 -lgdi32 -lpsapi -lstrmiids -ldxguid -lruntimeobject -lmmdevapi -lwinmm -ld3dcompiler -lwinhttp -lcrypt32 -lcabinet
 if ($LASTEXITCODE) { throw 'compile failed' }
 x86_64-w64-mingw32-strip $Out
 "built $Out ({0:N0} KB)" -f ((Get-Item $Out).Length / 1KB)

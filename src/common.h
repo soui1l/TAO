@@ -156,13 +156,16 @@ struct Settings {
     bool notify = true, start_with_windows = false, start_minimized = true, close_to_tray = true;
     int inactive_min = 0;               // pause replay after N minutes without input (0 = never)
     std::wstring privacy_apps;          // pause recording while one of these exes is in front (comma list)
-    std::wstring accent = L"7C6CF6", hidden_nav;
+    std::wstring accent = L"4C7DFF", hidden_nav;
+    int ui_tone = 0, ui_font = 0, ui_round = 0, ui_motion = 2;   // tone: 0 ink, 1 graphite, 2 midnight; heading font: 0 condensed, 1 grotesk, 2 mono; corners: 0 sharp, 1 soft; motion: 0 off, 1 calm, 2 full
+    bool ui_ascii = true, ui_splash = true;   // the ASCII field behind the pages; the startup animation
+    int ui_rev = 0;                     // 2 = settings already moved to the tone deaf look (0.2 UI)
     int library_layout = 0;             // 0 grid, 1 list
     bool sidebar_hover = false;         // the icon sidebar slides open with page names when the mouse is over it
     bool bg_gradient = false;
     bool bg_picture = false;            // background picture (copied next to TAO.exe), blurred and dimmed like frosted glass
     std::wstring bg_image;
-    int top_style = 1, home_cat = 1;    // top bar: 0 pill, 1 the pill is a lying cat (default), 2 one bar across the top; Home cat: 0 off, 1 on the clips card (default), 2 peeking
+    int top_style = 0, home_cat = 0;    // top bar: 0 pill, 1 the pill is a lying cat (default), 2 one bar across the top; Home cat: 0 off, 1 on the clips card (default), 2 peeking
     std::wstring home_banner;           // picture shown at the top of Home instead of the status cards (copied next to TAO.exe)           // window background: solid black (default) or a gradient tinted with the accent color
     bool clip_sound = true, clip_popup = true;   // when a clip/screenshot is saved: play a sound, show a popup on screen
     int clip_sound_vol = 70;            // %

@@ -4,8 +4,8 @@
 2 RCDATA "../build/tao_hook.dll"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 0,1,22,0
-PRODUCTVERSION 0,1,22,0
+FILEVERSION 0,2,0,0
+PRODUCTVERSION 0,2,0,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -13,10 +13,10 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "FileDescription", "tao"
-      VALUE "ProductName", "tao"
-      VALUE "FileVersion", "0.1.22"
-      VALUE "ProductVersion", "0.1.22"
+      VALUE "FileDescription", "tone deaf"
+      VALUE "ProductName", "tone deaf"
+      VALUE "FileVersion", "0.2.0"
+      VALUE "ProductVersion", "0.2.0"
       VALUE "OriginalFilename", "TAO.exe"
     END
   END
@@ -27,8 +27,8 @@ BEGIN
 END
 // logo for the clip popup (src/overlay.cpp) and the sidebar
 3 RCDATA "../assets/tao-256.png"
-// white cat ears for the startup screen (src/ui/window.cpp)
-4 RCDATA "../assets/tao-mark-white.png"
 // cat photos: peeking over the clips card (Home), hanging from the top of the window (status pill)
 5 RCDATA "../assets/cat-peek.png"
 6 RCDATA "../assets/cat-hang.png"
+// startup screen: the ASCII lily bouquet, LZMS-packed (assets/make-splash.py, src/ui/window.cpp)
+7 RCDATA "../assets/splash.bin"

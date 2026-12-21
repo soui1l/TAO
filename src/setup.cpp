@@ -18,9 +18,10 @@ static std::wstring Known(REFKNOWNFOLDERID id) {
     CoTaskMemFree(p);
     return r;
 }
-static bool Ask(const wchar_t* text) { return g_quiet || MessageBoxW(nullptr, text, L"tao setup", MB_YESNO | MB_ICONQUESTION) == IDYES; }
-static void Say(const wchar_t* text, UINT icon = MB_ICONINFORMATION) { if (!g_quiet) MessageBoxW(nullptr, text, L"tao setup", MB_OK | icon); }
-static std::wstring Shortcut(REFKNOWNFOLDERID where) { return Known(where) + L"\\tao.lnk"; }   // lowercase since 0.1.10
+static bool Ask(const wchar_t* text) { return g_quiet || MessageBoxW(nullptr, text, L"tone deaf setup", MB_YESNO | MB_ICONQUESTION) == IDYES; }
+static void Say(const wchar_t* text, UINT icon = MB_ICONINFORMATION) { if (!g_quiet) MessageBoxW(nullptr, text, L"tone deaf setup", MB_OK | icon); }
+static std::wstring Shortcut(REFKNOWNFOLDERID where) { return Known(where) + L"\\tone deaf.lnk"; }   // the app is "tone deaf" since 0.2
+static std::wstring OldShortcut(REFKNOWNFOLDERID where) { return Known(where) + L"\\tao.lnk"; }
 
 // Closes only the TAO.exe running from the install folder (so its files can be replaced or removed).
 static void CloseInstalledTao() {
@@ -60,18 +61,19 @@ static void SetStr(HKEY k, const wchar_t* name, const std::wstring& v) {
 static int Install() {
     SHCreateDirectoryExW(nullptr, g_dir.c_str(), nullptr);
     CloseInstalledTao();
-    if (!WriteTao()) { Say(L"Couldn't write TAO.exe. Exit tao from its tray icon and run setup again.", MB_ICONERROR); return 2; }
+    if (!WriteTao()) { Say(L"Couldn't write TAO.exe. Exit tone deaf from its tray icon and run setup again.", MB_ICONERROR); return 2; }
     wchar_t self[MAX_PATH]; GetModuleFileNameW(nullptr, self, MAX_PATH);
     std::wstring uninst = g_dir + L"\\uninstall.exe", exe = g_dir + L"\\TAO.exe";
     CopyFileW(self, uninst.c_str(), FALSE);
 
     IShellLinkW* sl = nullptr;
     if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sl)))) {
-        sl->SetPath(exe.c_str()); sl->SetWorkingDirectory(g_dir.c_str()); sl->SetDescription(L"tao instant replay");
+        sl->SetPath(exe.c_str()); sl->SetWorkingDirectory(g_dir.c_str()); sl->SetDescription(L"tone deaf instant replay");
         IPersistFile* pf = nullptr;
         if (SUCCEEDED(sl->QueryInterface(IID_PPV_ARGS(&pf)))) {
             for (auto id : {&FOLDERID_Programs, &FOLDERID_Desktop}) {
-                DeleteFileW(Shortcut(*id).c_str());   // an old "TAO.lnk" would keep its capitals (file names ignore case)
+                DeleteFileW(Shortcut(*id).c_str());
+                DeleteFileW(OldShortcut(*id).c_str());   // tao.lnk from before the rename
                 pf->Save(Shortcut(*id).c_str(), TRUE);
             }
             pf->Release();
@@ -80,9 +82,9 @@ static int Install() {
     }
     HKEY k;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, kUninstKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
-        SetStr(k, L"DisplayName", L"tao");
-        SetStr(k, L"DisplayVersion", L"0.1.22");
-        SetStr(k, L"Publisher", L"tao");
+        SetStr(k, L"DisplayName", L"tone deaf");
+        SetStr(k, L"DisplayVersion", L"0.2.0");
+        SetStr(k, L"Publisher", L"tone deaf");
         SetStr(k, L"DisplayIcon", exe);
         SetStr(k, L"InstallLocation", g_dir);
         SetStr(k, L"UninstallString", L"\"" + uninst + L"\" /uninstall");
@@ -99,10 +101,10 @@ static int Install() {
 }
 
 static int Uninstall() {
-    if (!Ask(L"Remove tao and its settings?\n\nYour clips and screenshots are kept.")) return 1;
+    if (!Ask(L"Remove tone deaf and its settings?\n\nYour clips and screenshots are kept.")) return 1;
     CloseInstalledTao();
-    DeleteFileW(Shortcut(FOLDERID_Programs).c_str());
-    DeleteFileW(Shortcut(FOLDERID_Desktop).c_str());
+    DeleteFileW(Shortcut(FOLDERID_Programs).c_str()); DeleteFileW(OldShortcut(FOLDERID_Programs).c_str());
+    DeleteFileW(Shortcut(FOLDERID_Desktop).c_str()); DeleteFileW(OldShortcut(FOLDERID_Desktop).c_str());
     RegDeleteTreeW(HKEY_CURRENT_USER, kUninstKey);
     HKEY k;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &k) == ERROR_SUCCESS) {
@@ -116,7 +118,7 @@ static int Uninstall() {
     STARTUPINFOW si{sizeof(si)}; PROCESS_INFORMATION pi{};
     wchar_t tmp[MAX_PATH]; GetTempPathW(MAX_PATH, tmp);  // cmd must not sit inside the folder it removes
     if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, tmp, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
-    Say(L"tao was removed.");
+    Say(L"tone deaf was removed.");
     return 0;
 }
 

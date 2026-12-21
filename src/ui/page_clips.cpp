@@ -283,7 +283,10 @@ void Clips(Ctx& c) {
             if (sel) u.Stroke(card, u.th.accent, 12, 2);
             Rect t{card.x + 6, card.y + 6, card.w - 12, th - 6};
             u.Fill(t, u.th.card2, 8);
-            if (ID2D1Bitmap* b = Thumb(u, cl.path)) u.Image(t, b, 1, true, 8); else u.Icon(t, cl.shot ? icon::Image : icon::Video, u.th.faint, kIconBig);
+            if (ID2D1Bitmap* b = Thumb(u, cl.path)) {   // hover: the picture leans in a little
+                float kz = u.Anim(Ui::Id(cl.path.c_str(), 19), hv ? 1.f : 0.f), gx = t.w * 0.035f * kz, gy = t.h * 0.035f * kz;
+                u.PushClip(t); u.Image({t.x - gx, t.y - gy, t.w + 2 * gx, t.h + 2 * gy}, b, 1, true, 8); u.PopClip();
+            } else u.Icon(t, cl.shot ? icon::Image : icon::Video, u.th.faint, kIconBig);
             if (!cl.shot && cl.duration > 0) Pill(u, {t.R() - 56, t.B() - 26, 50, 20}, FormatDuration(cl.duration), Hex(0xFFFFFF));
             if (cl.shot) Pill(u, {t.x + 6, t.B() - 26, 86, 20}, L"Screenshot", Hex(0xFFFFFF));
             if (!cl.dup_of.empty()) Pill(u, {t.x + 6, t.y + 6, 80, 20}, L"Duplicate", u.th.warn);

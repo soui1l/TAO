@@ -71,10 +71,10 @@ void OverlayUpdate() {
     struct Piece { UINT32 dot; wchar_t glyph; std::wstring text; };
     std::vector<Piece> parts;
     if (s.ov_rec) {
-        if (a.replay_paused) parts.push_back({0xF5B53D, 0, L"PAUSED"});
-        else if (a.rec.Active()) parts.push_back({a.rec.Paused() ? 0xF5B53Du : 0xF0566Au, 0, a.rec.Paused() ? L"REC PAUSED" : L"REC"});
-        else if (a.engine_on && s.replay) parts.push_back({0x3FD08A, 0, L"REPLAY"});
-        else parts.push_back({0x8C92A3, 0, L"OFF"});
+        if (a.replay_paused) parts.push_back({0xF2B84B, 0, L"PAUSED"});
+        else if (a.rec.Active()) parts.push_back({a.rec.Paused() ? 0xF2B84Bu : 0xFF5A4Eu, 0, a.rec.Paused() ? L"REC PAUSED" : L"REC"});
+        else if (a.engine_on && s.replay) parts.push_back({0x6BD49A, 0, L"REPLAY"});
+        else parts.push_back({0x949AA4, 0, L"OFF"});
     }
     if (s.ov_time && a.rec.Active()) {
         int t = (int)a.rec.Seconds(); wchar_t b[32]; swprintf(b, 32, L"%d:%02d", t / 60, t % 60);
@@ -83,7 +83,7 @@ void OverlayUpdate() {
     if (s.ov_mic && s.mic) parts.push_back({0, (wchar_t)(a.mic_muted || (s.ptt && !a.ptt_down) ? 0xEC54 : 0xE720), a.mic_muted ? L"Muted" : s.ptt && !a.ptt_down ? L"PTT" : L"Mic"});
     if (s.ov_fps && a.engine_on && a.video.stats.source_fps > 0) { wchar_t b[32]; swprintf(b, 32, L"%.0f FPS", a.video.stats.source_fps.load()); parts.push_back({0, 0, b}); }
     if (s.ov_game && !a.current_game.empty()) parts.push_back({0, 0, a.current_game.substr(0, 28)});
-    if (s.ov_perf && !a.perf.empty()) { wchar_t b[48]; swprintf(b, 48, L"tao %.1f%% CPU %.0f MB", a.perf.back().cpu, a.perf.back().ram_mb); parts.push_back({0, 0, b}); }
+    if (s.ov_perf && !a.perf.empty()) { wchar_t b[48]; swprintf(b, 48, L"tone deaf %.1f%% CPU %.0f MB", a.perf.back().cpu, a.perf.back().ram_mb); parts.push_back({0, 0, b}); }
     if (parts.empty()) { ShowWindow(g_ov, SW_HIDE); return; }
 
     // measure
@@ -127,7 +127,7 @@ void OverlayUpdate() {
                 rt->FillEllipse({{cx + 4 * scale, H / 2.f}, 4 * scale, 4 * scale}, br.Get());
                 cx += 14 * scale;
             }
-            br->SetColor(D2D1::ColorF(0xE9EBF1));
+            br->SetColor(D2D1::ColorF(0xECEAE4));
             if (p.glyph) { rt->DrawText(&p.glyph, 1, g_ico.Get(), {cx, 0, cx + 16 * scale, (float)H}, br.Get()); cx += 18 * scale; }
             rt->DrawText(p.text.c_str(), (UINT32)p.text.size(), g_txt.Get(), {cx, 0, cx + 2000, (float)H}, br.Get());
             cx = pad;
@@ -231,16 +231,16 @@ void ClipPopup(const std::wstring& title, const std::wstring& sub) {
         rt->BindDC(mem, &rc);
         rt->BeginDraw();
         rt->Clear({0, 0, 0, 0});
-        ComPtr<ID2D1SolidColorBrush> br; rt->CreateSolidColorBrush({0.055f, 0.055f, 0.065f, 0.95f}, &br);
-        float r = 16 * k, pad = 12 * k, logo = H - 2 * pad;
+        ComPtr<ID2D1SolidColorBrush> br; rt->CreateSolidColorBrush({0.039f, 0.043f, 0.051f, 0.96f}, &br);
+        float r = 8 * k, pad = 12 * k, logo = H - 2 * pad;
         rt->FillRoundedRectangle({{0.5f, 0.5f, W - 0.5f, H - 0.5f}, r, r}, br.Get());
         br->SetColor({1, 1, 1, 0.10f});
         rt->DrawRoundedRectangle({{0.5f, 0.5f, W - 0.5f, H - 0.5f}, r, r}, br.Get(), 1);
         if (auto lb = LogoBitmap(rt.Get())) rt->DrawBitmap(lb.Get(), {pad, pad, pad + logo, pad + logo}, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         float tx = pad * 2 + logo;
-        br->SetColor(D2D1::ColorF(0xFFFFFF));
+        br->SetColor(D2D1::ColorF(0xECEAE4));
         rt->DrawText(title.c_str(), (UINT32)title.size(), big.Get(), {tx, pad + 2 * k, (float)W - pad, H / 2.f + 2 * k}, br.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        br->SetColor(D2D1::ColorF(0xA8ADBA));
+        br->SetColor(D2D1::ColorF(0x949AA4));
         rt->DrawText(sub.c_str(), (UINT32)sub.size(), small.Get(), {tx, H / 2.f + 4 * k, (float)W - pad, (float)H - pad}, br.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         rt->EndDraw();
     }

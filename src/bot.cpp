@@ -321,7 +321,7 @@ Reply Do(Bot& b, const std::string& user, const BotCmd& c, bool slash) {
         return top;
     };
     if (c.name == L"help")
-        return say(L"**tao clip bot**\n`" + pre + L"p name` post a clip (no name: your newest)\n`" + pre + L"last` your newest clip\n`" + pre +
+        return say(L"**tone deaf clip bot**\n`" + pre + L"p name` post a clip (no name: your newest)\n`" + pre + L"last` your newest clip\n`" + pre +
                    L"list words` find clips, then `" + pre + L"p 2`\n`" + pre + L"game name` newest clip from a game\n`" + pre + L"random game` a random clip\n`" +
                    pre + L"fav` your favorites\n`" + pre + L"info name` length, size and date");
     if (v.empty()) return say(L"No clips yet. Press your save-replay hotkey in a game first.");
@@ -336,7 +336,7 @@ Reply Do(Bot& b, const std::string& user, const BotCmd& c, bool slash) {
     if (c.name == L"fav") {
         std::vector<Clip> m;
         for (auto& x : v) if (x.fav) m.push_back(x);
-        if (m.empty()) return say(L"No favorites yet. Star a clip in tao to add it.");
+        if (m.empty()) return say(L"No favorites yet. Star a clip in tone deaf to add it.");
         return list(m, L"**Your favorites**");
     }
     if (c.name == L"game" || c.name == L"random") {
@@ -395,7 +395,7 @@ void OnInteraction(std::shared_ptr<Bot> b, J d) {
     if (type == 4) { b->Rest("POST", cb, "{\"type\":8,\"data\":{\"choices\":" + (ok ? Choices(d) : std::string("[]")) + "}}"); return; }
     if (type != 2) return;
     if (!ok) {
-        b->Rest("POST", cb, "{\"type\":4,\"data\":{\"content\":" + Jw(L"This bot posts the clips on its owner's PC, so only they can use it. Install tao to share your own clips.") + ",\"flags\":64}}");
+        b->Rest("POST", cb, "{\"type\":4,\"data\":{\"content\":" + Jw(L"This bot posts the clips on its owner's PC, so only they can use it. Install tone deaf to share your own clips.") + ",\"flags\":64}}");
         return;
     }
     Reply r = Do(*b, user, c, true);
@@ -561,7 +561,7 @@ std::wstring BotStatus() { std::lock_guard<std::mutex> l(g_sm); return g_status;
 std::wstring BotProtectToken(const std::wstring& token) {   // DPAPI: only this Windows user on this PC can read it back
     std::string t = U8(Trim(token));
     DATA_BLOB in{(DWORD)t.size(), (BYTE*)t.data()}, out{};
-    if (t.empty() || !CryptProtectData(&in, L"tao clip bot", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return L"";
+    if (t.empty() || !CryptProtectData(&in, L"tone deaf clip bot", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return L"";
     DWORD n = 0;
     CryptBinaryToStringW(out.pbData, out.cbData, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, nullptr, &n);
     std::wstring b64(n, L'\0');
