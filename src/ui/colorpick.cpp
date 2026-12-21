@@ -98,6 +98,8 @@ void StartDropper() {
     SetFocus(g_dr.wnd);
 }
 
+}  // namespace
+
 void CopyText(HWND owner, const std::wstring& s) {
     if (!OpenClipboard(owner)) return;
     EmptyClipboard();
@@ -107,7 +109,6 @@ void CopyText(HWND owner, const std::wstring& s) {
     }
     CloseClipboard();
 }
-}  // namespace
 
 void ColorPickerOpen(Ui& u, std::wstring* hex, int* opacity) {
     g_pk.open = g_pk.fresh = true;

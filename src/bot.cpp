@@ -13,6 +13,7 @@
 #include <dwrite.h>
 #include <wincodec.h>
 #include <shlwapi.h>
+#include <bcrypt.h>
 #include <ctime>
 #include <algorithm>
 #include <cstring>
@@ -243,7 +244,7 @@ struct Bot {
             HANDLE f = file.empty() ? INVALID_HANDLE_VALUE : CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
             if (r && (file.empty() || f != INVALID_HANDLE_VALUE)) {
                 WinHttpSetTimeouts(r, 15000, 15000, 120000, 120000);
-                std::wstring hdr = W("Authorization: Bot " + token + "\r\nContent-Type: ") +
+                std::wstring hdr = W((token.empty() ? std::string() : "Authorization: Bot " + token + "\r\n") + "Content-Type: ") +   // no token: a friend's PC answering through a webhook
                                    (file.empty() ? L"application/json" : W(std::string("multipart/form-data; boundary=") + kBoundary)) + L"\r\n";
                 uint64_t fsz = file.empty() ? 0 : FileSize(file);
                 DWORD total = (DWORD)(body.size() + fsz + tail.size()), n = 0;
@@ -727,17 +728,41 @@ Reply Music(Bot& b, const std::wstring& arg) {   // a song (Deezer's public API,
     return r;
 }
 
+// ---------------------------------------------------------------- friends' clips: /link (see Relay and Listen below)
+// A friend's tone deaf shows a link code ("td" + 32 hex). /link tells the bot, which keeps "discord id code" lines in
+// cache\bot-links.txt; the code is also the ntfy.sh topic that friend's tone deaf listens on.
+std::wstring LinksFile() { return ExeDir() + L"\\cache\\bot-links.txt"; }
+std::string LinkOf(const std::string& user) {
+    std::string code;
+    if (FILE* f = _wfopen(LinksFile().c_str(), L"r")) {
+        char line[160], id[64], c[64];
+        while (fgets(line, sizeof line, f)) if (sscanf(line, "%63s %63s", id, c) == 2 && user == id) code = c;   // the newest wins
+        fclose(f);
+    }
+    return BotLinkCodeOk(W(code)) ? code : "";
+}
+void LinkSave(const std::string& user, const std::string& code) {
+    CreateDirectoryW((ExeDir() + L"\\cache").c_str(), nullptr);
+    if (FILE* f = _wfopen(LinksFile().c_str(), L"a")) { fprintf(f, "%s %s\n", user.c_str(), code.c_str()); fclose(f); }
+}
+
 // ---------------------------------------------------------------- commands
 Reply Do(Bot& b, const std::string& user, const BotCmd& c, bool slash) {
     std::wstring pre = slash ? L"/" : L",";
     if (c.name == L"val") return Val(b, c.arg, slash);
     if (c.name == L"roblox") return Roblox(b, c.arg);
     if (c.name == L"music") return Music(b, c.arg);
+    if (c.name == L"link") {
+        if (!BotLinkCodeOk(c.arg)) return Say(L"That's not a link code. In tone deaf: Settings > Discord, turn on \"Post my clips with the tone deaf bot\" and copy the code it shows.");
+        LinkSave(user, U8(c.arg));
+        return Say(L"Linked. `/p`, `/list` and `/game` now post the clips from your tone deaf. Keep it running.");
+    }
     if (c.name == L"cmds") {
         Reply r = Say(L"**Clips**\n`" + pre + L"p name` post a clip (no name: your newest)\n`" + pre + L"list words` find clips, then `" + pre + L"p 2`\n`" + pre +
                       L"game name` your newest clip from a game\n\n**Games**\n`" + pre + (slash ? L"val history" : L"val") + L" name#tag` last 10 Valorant matches\n`" +
                       pre + L"val profile name#tag` rank, win rate, KDA\n`" + pre + L"val match name#tag` scoreboard of the last match\n`" + pre +
-                      L"roblox name` avatar and profile link\n\n**Music**\n`" + pre + L"music song` a song with a preview to play (no name: a random one)");
+                      L"roblox name` avatar and profile link\n\n**Music**\n`" + pre + L"music song` a song with a preview to play (no name: a random one)\n\n" +
+                      L"**Your own clips**\n`/link code` links your tone deaf, then `/p`, `/list` and `/game` post the clips on your PC");
         r.e.title = L"tone deaf bot";
         return r;
     }
@@ -834,16 +859,84 @@ std::string Choices(const J& d) {   // autocomplete: clips (or games) as the use
 bool Slow(const BotCmd& c) { return c.name == L"val" || c.name == L"roblox" || c.name == L"music"; }   // asks other sites: can take a few seconds
 bool OwnerOnly(const BotCmd& c) { return c.name == L"p" || c.name == L"list" || c.name == L"game"; }      // posts this PC's clips: the owner only
 
+// A friend's /p, passed to their tone deaf through ntfy.sh (not stored there: "Cache: no"). Their PC answers the
+// interaction itself with the interaction's own token (no bot token needed). No answer in 20 s: say so.
+void Relay(std::shared_ptr<Bot> b, const std::string& code, const std::string& user, const BotCmd& c, const std::string& token) {
+    std::string edit = "/webhooks/" + b->app + "/" + token + "/messages/@original", out;
+    std::string ask = "{\"app\":\"" + b->app + "\",\"token\":" + Js(token) + ",\"user\":\"" + user + "\",\"cmd\":" + Jw(c.name) + ",\"arg\":" + Jw(c.arg) + "}";
+    if (b->Web("https://ntfy.sh/" + code, &out, "Cache: no\r\nFirebase: no\r\n", ask) == 200) {
+        b->Wait(20000);
+        if (b->stop) return;
+        if (b->Rest("GET", edit, "", &out) == 200) { J m = ParseJson(out); if (!m["embeds"].a.empty() || !m["attachments"].a.empty()) return; }
+    }
+    b->Rest("PATCH", edit, Oops(L"Couldn't reach your tone deaf. Make sure it's running with \"Post my clips with the tone deaf bot\" on (Settings > Discord)."));
+}
+
+// The friend's side: the bot passed on a /p from this PC's person. Answer it from the clips here.
+void OnRelay(std::shared_ptr<Bot> b, J ask) {
+    BotCmd c{W(ask["cmd"].s), W(ask["arg"].s)};
+    Log("bot: /%ls from the tone deaf bot", c.name.c_str());
+    if (!OwnerOnly(c) || ask["app"].s.empty() || ask["token"].s.empty()) return;
+    std::string edit = "/webhooks/" + ask["app"].s + "/" + ask["token"].s + "/messages/@original";
+    Reply r = Do(*b, ask["user"].s, c, true);
+    std::string msg = Msg(r.e);
+    if (r.clip.path.empty()) { b->Rest("PATCH", edit, msg + "}"); return; }
+    Embed wait = r.e; wait.footer = L"Uploading...";   // shows at once: the bot is waiting to hear from this PC
+    b->Rest("PATCH", edit, Msg(wait) + "}");
+    std::wstring err;
+    if (!b->Upload("PATCH", edit, msg, r.clip, &err)) b->Rest("PATCH", edit, Oops(L"Couldn't post " + Md(r.clip.name) + L": " + err));
+}
+
+// The friend's side: one long request to ntfy.sh that hears the bot's messages as they come (a line of JSON each,
+// keepalives every 45 s). Reconnects with a growing pause. b->ws holds the open request, so Stop() can cut it.
+void Listen(std::shared_ptr<Bot> b, std::string code) {
+    b->ses = WinHttpOpen(L"tone deaf", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    for (int backoff = 2; !b->stop;) {
+        HINTERNET c = WinHttpConnect(b->ses, L"ntfy.sh", INTERNET_DEFAULT_HTTPS_PORT, 0);
+        HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", W("/" + code + "/json").c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
+        { std::lock_guard<std::mutex> l(b->m); if (b->stop && r) { WinHttpCloseHandle(r); r = nullptr; } b->ws = r; }
+        DWORD st = 0, sl = sizeof st;
+        bool up = r && WinHttpSetTimeouts(r, 10000, 10000, 10000, 100000) && WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0, nullptr, 0, 0, 0) &&
+                  WinHttpReceiveResponse(r, nullptr) && WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &st, &sl, WINHTTP_NO_HEADER_INDEX) && st == 200;
+        if (up) { Log("bot: waiting for /p from the tone deaf bot"); backoff = 2; }
+        std::string buf;
+        for (DWORD n = 0; up && !b->stop && WinHttpQueryDataAvailable(r, &n) && n;) {
+            size_t at = buf.size(); DWORD got = 0;
+            buf.resize(at + n);
+            if (!WinHttpReadData(r, buf.data() + at, n, &got)) break;
+            buf.resize(at + got);
+            for (size_t nl; (nl = buf.find('\n')) != std::string::npos; buf.erase(0, nl + 1)) {
+                J e = ParseJson(buf.substr(0, nl));
+                if (e["event"].s == "message") std::thread(OnRelay, b, ParseJson(e["message"].s)).detach();
+            }
+            if (buf.size() > 65536) buf.clear();
+        }
+        { std::lock_guard<std::mutex> l(b->m); if (b->ws) { WinHttpCloseHandle(b->ws); b->ws = nullptr; } }
+        if (c) WinHttpCloseHandle(c);
+        if (b->stop) break;
+        b->Wait(backoff * 1000);
+        backoff = std::min(60, backoff * 2);
+    }
+    if (b->ses) WinHttpCloseHandle(b->ses);
+}
+
 void OnInteraction(std::shared_ptr<Bot> b, J d) {
     std::string cb = "/interactions/" + d["id"].s + "/" + d["token"].s + "/callback", user;
     BotCmd c;
     if (!ReadInteraction(d, &user, &c)) return;
     int type = (int)d["type"].n;
-    bool ok = !OwnerOnly(c) || b->Allowed(user), slow = Slow(c);   // /val, /roblox, /music, /cmds: anyone
+    bool ok = !OwnerOnly(c) || b->Allowed(user), slow = Slow(c);   // /val, /roblox, /music, /cmds, /link: anyone
     if (type == 4) { b->Rest("POST", cb, "{\"type\":8,\"data\":{\"choices\":" + (ok ? Choices(d) : std::string("[]")) + "}}"); return; }
     if (type != 2) return;
-    if (!ok) {
-        b->Rest("POST", cb, "{\"type\":4,\"data\":" + Msg(Say(L"The clip commands post the clips on the bot owner's PC, so only they can use them. /val, /roblox and /music work for everyone.").e) + ",\"flags\":64}}");
+    if (!ok) {   // someone else's /p: their own tone deaf posts it, if they've linked it
+        std::string code = LinkOf(user);
+        if (code.empty()) {
+            b->Rest("POST", cb, "{\"type\":4,\"data\":" + Msg(Say(L"Your clips are on your PC. Install tone deaf, turn on \"Post my clips with the tone deaf bot\" "
+                L"(Settings > Discord), then type `/link` with the code it shows. /val, /roblox and /music work for everyone.").e) + ",\"flags\":64}}");
+            return;
+        }
+        b->Rest("POST", cb, "{\"type\":5}");
+        Relay(b, code, user, c, d["token"].s);
         return;
     }
     if (slow) b->Rest("POST", cb, "{\"type\":5}");   // Discord wants an answer within 3 s: "thinking...", then the card
@@ -886,6 +979,7 @@ std::string Commands() {   // the / commands: in servers, the bot's DMs and grou
            cmd("val", "Valorant stats", sub("history", "Last 10 matches") + "," + sub("profile", "Rank, win rate, KDA and more") + "," + sub("match", "Scoreboard of the last match")) + "," +
            cmd("roblox", "A Roblox avatar and profile link", opt("username", "Roblox username", true, false)) + "," +
            cmd("music", "Find a song with a preview (none: a random one)", opt("song", "Song name", false, false)) + "," +
+           cmd("link", "Link your tone deaf, so /p posts the clips on your PC", opt("code", "The code in tone deaf: Settings > Discord", true, false)) + "," +
            cmd("cmds", "What the bot can do", "") + "]";
 }
 
@@ -996,6 +1090,7 @@ void Run(std::shared_ptr<Bot> b) {
 
 struct Ctl { std::mutex m; std::shared_ptr<Bot> run; bool on = false; std::wstring blob; };
 Ctl& C() { static Ctl* c = new Ctl; return *c; }   // never destroyed: bot threads are detached
+Ctl& R() { static Ctl* c = new Ctl; return *c; }   // the friend side (Listen)
 }  // namespace
 
 // ---------------------------------------------------------------- public
@@ -1013,6 +1108,28 @@ void BotUpdate(bool on, const std::wstring& blob, const std::wstring& val_blob) 
     b->token = token;
     c.run = b;
     std::thread(Run, b).detach();
+}
+
+void RelayUpdate(bool on, const std::wstring& code) {   // the friend side: listen while it's on, with this code
+    Ctl& c = R();
+    std::lock_guard<std::mutex> l(c.m);
+    on = on && BotLinkCodeOk(code);
+    if (on == c.on && code == c.blob) return;
+    c.on = on; c.blob = code;
+    if (c.run) { c.run->Stop(); c.run.reset(); }
+    if (!on) return;
+    c.run = std::make_shared<Bot>();   // no token: it only answers through webhooks
+    std::thread(Listen, c.run, U8(code)).detach();
+}
+std::wstring BotNewLinkCode() {
+    unsigned char r[16];
+    if (BCryptGenRandom(nullptr, r, sizeof r, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return L"";
+    std::wstring s = L"td";
+    for (unsigned char x : r) { wchar_t h[3]; swprintf(h, 3, L"%02x", x); s += h; }
+    return s;
+}
+bool BotLinkCodeOk(const std::wstring& code) {
+    return code.size() == 34 && code.rfind(L"td", 0) == 0 && std::all_of(code.begin() + 2, code.end(), [](wchar_t ch) { return iswxdigit(ch) && !iswupper(ch); });
 }
 
 std::wstring BotStatus() { std::lock_guard<std::mutex> l(g_sm); return g_status; }

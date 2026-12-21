@@ -90,6 +90,7 @@ bool Alive(Ui& u);                          // animate ambient things: the windo
 int64_t PageEnteredMs();                     // when the current page came on screen (entrance animations)
 bool ExportRunning();
 void TitleText(Ui& u, Rect r, const std::wstring& text, Font f, Color c, uint64_t key, int64_t t0 = 0);   // a title in the ASCII theme's style (window.cpp)
+void CopyText(HWND owner, const std::wstring& s);   // text on the clipboard (src/ui/colorpick.cpp)
 void SettingsOwnerPreview(bool on);           // test mode: show the owner-only settings rows
 void EditorSetTab(int tab);                   // test mode                           // stop querying GPU counters
 }  // namespace page

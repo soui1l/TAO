@@ -340,6 +340,7 @@ int SelfTest(App& a, const std::wstring& out) {
                          R"("teams":{"red":{"has_won":true,"rounds_won":13,"rounds_lost":6},"blue":{"has_won":false,"rounds_won":6,"rounds_lost":13}}})";
         check(BotValLine(vm, "me").find(L"**13\u20136** Bind \u00b7 Reyna \u00b7 **17/8/3** \u00b7 232 ACS \u00b7 32% HS \u00b7 <t:1766300000:R>") != std::wstring::npos,
               "clip bot: a Valorant match becomes one line (rounds and kills skipped)", 0);
+        check(BotLinkCodeOk(BotNewLinkCode()) && BotNewLinkCode() != BotNewLinkCode() && !BotLinkCodeOk(L"td12"), "clip bot: link codes for friends' tone deaf (/link)", 0);
         std::vector<std::wstring> names = {L"nagi1", L"nagi", L"Roblox Game Client 2", L"3v1", L"bangbangchiken"};
         auto pick = [&](const std::wstring& q) { std::wstring top; int ts = 0; for (auto& n : names) { int s = BotScore(n, q); if (s > ts) { ts = s; top = n; } } return top; };
         check(pick(L"nagi") == L"nagi" && pick(L"game client") == L"Roblox Game Client 2" && pick(L"RGC2") == L"Roblox Game Client 2" &&

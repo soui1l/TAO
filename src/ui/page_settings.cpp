@@ -560,7 +560,8 @@ void SettingsPage(Ctx& pc) {
     }
 
     if (Show(6)) {
-        y = Top(L"Privacy", a.s.bot_token.empty() ? L"tone deaf never uploads anything and has no account or telemetry. Everything stays on this PC. (Your Discord status is set through the Discord app: Settings > Discord.)"
+        y = Top(L"Privacy", a.s.bot_token.empty() && a.s.relay ? L"tone deaf has no account or telemetry. \"Post my clips with the tone deaf bot\" is on (Settings > Discord): while tone deaf runs it keeps a connection to ntfy.sh to hear your /p, and uploads the clip you ask for to Discord."
+                              : a.s.bot_token.empty() ? L"tone deaf never uploads anything and has no account or telemetry. Everything stays on this PC. (Your Discord status is set through the Discord app: Settings > Discord.)"
                               : L"tone deaf has no account or telemetry and uploads nothing by itself. The only exception is the clip bot (Settings > Discord): while it's on, it posts the clips you ask for to Discord. Your Discord status goes through the Discord app on this PC.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             Rect r = Row(u, x, ry, w, L"Pause when I'm away", L"Stop recording after this long without keyboard/mouse input (not while a game runs).", 200);
@@ -740,6 +741,17 @@ void SettingsPage(Ctx& pc) {
             }
             }
         });
+        if (!bot) y = Section(u, x, y + 14, w, L"Post clips in Discord", L"Use the tone deaf bot: /p clip name posts one of the clips on this PC, only when you ask. Also /list and /game.");
+        if (!bot) y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+            Rect r = Row(u, x, ry, w, L"Post my clips with the tone deaf bot", d.relay ? L"On: while tone deaf runs, it waits for your /p (through ntfy.sh) and uploads the clip you ask for to Discord."
+                                                                                      : L"Off. Turn it on, then type /link in Discord with the code that appears below.", 60);
+            if (!dry) { bool v = d.relay; if (u.Toggle(Ui::Id(L"relay-on"), r, &v)) { d.relay = v; if (v && !BotLinkCodeOk(d.relay_code)) d.relay_code = BotNewLinkCode(); Commit(c); } }
+            if (!d.relay) return;
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Link code", L"In Discord, type /link and paste it (once). Keep it to yourself: it's how the bot finds this PC. New code: link again.\n" + d.relay_code, 250);
+            if (!dry && u.Button(Ui::Id(L"relay-copy"), {r.x, r.y, 132, r.h}, L"Copy code")) { CopyText(u.Hwnd(), d.relay_code); u.Toast(L"Link code copied: paste it in /link"); }
+            if (!dry && u.Button(Ui::Id(L"relay-new"), {r.x + 140, r.y, 110, r.h}, L"New code")) { d.relay_code = BotNewLinkCode(); Commit(c); }
+        });
         if (bot) y = Section(u, x, y + 14, w, L"Clip bot", L"Post your clips in Discord: ,p clip name in a server, or /p clip name in any chat. It's your own bot, run by tone deaf on this PC.");
         if (bot) y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             std::wstring st = a.remote ? a.bot_status : BotStatus();
@@ -794,7 +806,7 @@ void SettingsPage(Ctx& pc) {
             Rect r = Row(u, x, ry, w, L"Log file", L"tone-deaf.log next to tone-deaf.exe: useful if something goes wrong.", 200);
             if (!dry && u.Button(Ui::Id(L"ab-log"), r, L"Open log")) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + ExeDir() + L"\\tone-deaf.log\"").c_str(), nullptr, SW_SHOWNORMAL);
             Divider(u, x, ry, w);
-            Row(u, x, ry, w, L"Updates", a.s.bot_token.empty() ? L"tone deaf doesn't check the internet by itself (no background connections). Download new versions yourself and replace tone-deaf.exe; settings and clips are kept."
+            Row(u, x, ry, w, L"Updates", a.s.bot_token.empty() && !a.s.relay ? L"tone deaf doesn't check the internet by itself (no background connections). Download new versions yourself and replace tone-deaf.exe; settings and clips are kept."
                               : L"tone deaf doesn't check for updates or connect anywhere by itself (the clip bot talks to Discord only while it's on). Download new versions yourself and replace tone-deaf.exe; settings and clips are kept.", 10);
         });
     }

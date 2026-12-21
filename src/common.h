@@ -119,7 +119,10 @@ bool DiscordProbeUser();                       // ask the Discord app on this PC
 // Clip bot (src/bot.cpp): the user's own Discord bot posts their clips (",p name" / "/p name"). Runs in the recorder
 // while it's on. The token is kept DPAPI-encrypted in tao.ini: only this Windows user on this PC can read it.
 void BotUpdate(bool on, const std::wstring& token_blob, const std::wstring& valorant_key_blob);   // cheap when nothing changed
-std::wstring BotStatus();                                   // one line for Settings > Discord
+std::wstring BotStatus();
+void RelayUpdate(bool on, const std::wstring& code);   // a friend's PC: post this PC's clips when the owner's bot passes on a /p (via ntfy.sh)
+std::wstring BotNewLinkCode();                          // "td" + 32 random hex: the friend types it in /link
+bool BotLinkCodeOk(const std::wstring& code);                                   // one line for Settings > Discord
 std::wstring BotProtectToken(const std::wstring& token);    // -> what goes in tao.ini ("" on failure)
 std::string BotUnprotectToken(const std::wstring& blob);
 int ShrinkClip(const std::wstring& in, const std::wstring& out, double limit_bytes);   // TAO.exe --shrink; 0 = done
@@ -185,6 +188,8 @@ struct Settings {
     std::wstring discord_url = kGetUrl;   // the "use tone deaf" button
     bool bot = false;                   // clip bot (Settings > Discord)
     std::wstring bot_token;             // DPAPI-encrypted ("dpapi:...")
+    bool relay = false;                 // "Post my clips with the tone deaf bot" (a friend's PC, not the bot owner's)
+    std::wstring relay_code;            // its link code (also the ntfy.sh topic: keep it secret)
     std::wstring val_key;               // HenrikDev API key for ,val, DPAPI-encrypted like the token
     // hotkeys: action key -> combo ("" = off)
     std::vector<std::pair<std::wstring, std::wstring>> hotkeys;
