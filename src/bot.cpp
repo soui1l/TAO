@@ -1200,6 +1200,27 @@ bool BotValId(const std::wstring& arg, std::wstring* name, std::wstring* tag, st
 }
 std::wstring BotValLine(const std::string& match_json, const std::string& puuid) { ValStats st; ValRow r; return ValRead(ParseJson(match_json, true), puuid, r, st) ? ValText(r) : L""; }
 
+// ---------------------------------------------------------------- for the updater (src/update.cpp): same HTTPS and JSON code
+int WebGet(const std::string& url, std::string* out) {
+    Bot b;
+    b.ses = WinHttpOpen(L"tone deaf", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    int code = b.ses ? b.Web(url, out) : 0;
+    if (b.ses) WinHttpCloseHandle(b.ses);
+    return code;
+}
+bool ReadRelease(const std::string& json, std::wstring* version, std::string* url, std::string* sha256) {
+    J r = ParseJson(json);
+    std::string tag = r["tag_name"].s;
+    if (tag.empty() || tag[0] != 'v') return false;
+    for (auto& a : r["assets"].a) {
+        std::string dig = a["digest"].s;
+        if (a["name"].s != "tone-deaf-setup.exe" || dig.rfind("sha256:", 0) != 0 || dig.size() != 71) continue;   // no checksum: don't trust it
+        *version = W(tag.substr(1)); *url = a["browser_download_url"].s; *sha256 = dig.substr(7);
+        return url->rfind("https://github.com/soui1l/tone-deaf/releases/download/", 0) == 0;
+    }
+    return false;
+}
+
 // TAO.exe --shrink <in> <out> <bytes>: a copy that fits, same as the editor's "Under 20 MB" (retries once if it overshoots).
 int ShrinkClip(const std::wstring& in, const std::wstring& out, double limit) {
     SourceInfo si;

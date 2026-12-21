@@ -4,8 +4,8 @@
 2 RCDATA "../build/tone-deaf-hook.dll"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 0,3,1,0
-PRODUCTVERSION 0,3,1,0
+FILEVERSION 0,3,2,0
+PRODUCTVERSION 0,3,2,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -15,8 +15,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "tone deaf"
       VALUE "ProductName", "tone deaf"
-      VALUE "FileVersion", "0.3.1"
-      VALUE "ProductVersion", "0.3.1"
+      VALUE "FileVersion", "0.3.2"
+      VALUE "ProductVersion", "0.3.2"
       VALUE "OriginalFilename", "tone-deaf.exe"
     END
   END

@@ -139,9 +139,11 @@ so it also builds with MSVC.
   changes; every encoded frame gets it blended onto its NV12 planes by two tiny shader draws (luma, then half-size
   chroma) in tone deaf's own device-context state. Never on screen. Self-tested on a synthetic frame and in a real clip.
 - **Discord** (`src/discord.cpp`): Rich Presence over the Discord app's local pipe (`\\.\pipe\discord-ipc-N`), sent only
-  when something shown changes (at most every 4 s). tone deaf opens no internet connection.
+  when something shown changes (at most every 4 s). It opens no internet connection itself.
 - **Memory**: the recorder hands start-up memory back to Windows 3 s after the engine starts and after each save, and
   the window process does when you switch away; Task Manager then shows ~10-15 MB + the replay buffer for the recorder.
+- **Updates** (`src/update.cpp`): a button in Settings > General > About, never by itself. Reads the latest GitHub release, downloads its
+  `tone-deaf-setup.exe`, checks GitHub's SHA-256 for it, and runs it with `/update`.
 - **Installer** (`src/setup.cpp`): per-user, no admin, embeds tone-deaf.exe, Start menu + Apps & features entry, uninstall
   keeps clips.
 
@@ -152,8 +154,6 @@ Built and tested on real hardware (see [TESTING.md](TESTING.md)): everything in 
 Not built, and why:
 - **Game capture for Direct3D 12, Vulkan, OpenGL and 32-bit games**: each needs its own hook; these games are recorded
   with screen capture instead.
-- **Auto-update**: needs a download server, and the spec says no cloud. New versions install over the old one with
-  `tone-deaf-setup.exe`.
 - **AI highlight detection**: listed as optional; it would need a model running while you play, against the low-overhead goal.
 - **HDR recording/screenshots**: HDR screens are recorded tone-mapped to SDR.
 - **Variable frame rate**: clips are constant frame rate (repeated frames compress to almost nothing).

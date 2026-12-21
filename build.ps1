@@ -13,7 +13,7 @@ x86_64-w64-mingw32-windres src\tone-deaf.rc -O coff -o build\tone-deaf.res.o
 if ($LASTEXITCODE) { throw 'windres failed' }
 clang++ -O2 -std=c++20 -static -mwindows -municode -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DUNICODE -D_UNICODE `
     src\app.cpp src\settings.cpp src\hotkeys.cpp src\recorder.cpp src\library.cpp src\games.cpp src\overlay.cpp src\inputviz.cpp src\discord.cpp src\bot.cpp src\image.cpp `
-    src\link.cpp src\sound.cpp src\menu.cpp src\wgc.cpp src\editor.cpp src\selftest.cpp src\video.cpp src\audio.cpp src\replay.cpp src\game.cpp `
+    src\link.cpp src\sound.cpp src\menu.cpp src\wgc.cpp src\editor.cpp src\selftest.cpp src\video.cpp src\audio.cpp src\replay.cpp src\game.cpp src\update.cpp `
     src\ui\ui.cpp src\ui\window.cpp src\ui\page_home.cpp src\ui\page_clips.cpp src\ui\page_editor.cpp src\ui\page_games.cpp `
     src\ui\page_settings.cpp src\ui\colorpick.cpp src\ui\page_perf.cpp build\tone-deaf.res.o -o $Out `
     -ld3d11 -ldxgi -ld2d1 -ldwrite -lwindowscodecs -ldwmapi -lshcore -lpdh -lbcrypt -lversion `

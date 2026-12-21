@@ -801,13 +801,15 @@ void SettingsPage(Ctx& pc) {
     if (Show(10)) {
         y = Top(L"About tone deaf", L"");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
-            Row(u, x, ry, w, L"tone deaf 0.3.1", L"Lightweight game recording and clipping. C++ / Direct3D / Media Foundation, no Electron, no browser, no account.", 10);
+            Row(u, x, ry, w, L"tone deaf " + AppVersion(), L"Lightweight game recording and clipping. C++ / Direct3D / Media Foundation, no Electron, no browser, no account.", 10);
             Divider(u, x, ry, w);
             Rect r = Row(u, x, ry, w, L"Log file", L"tone-deaf.log next to tone-deaf.exe: useful if something goes wrong.", 200);
             if (!dry && u.Button(Ui::Id(L"ab-log"), r, L"Open log")) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + ExeDir() + L"\\tone-deaf.log\"").c_str(), nullptr, SW_SHOWNORMAL);
             Divider(u, x, ry, w);
-            Row(u, x, ry, w, L"Updates", a.s.bot_token.empty() && !a.s.relay ? L"tone deaf doesn't check the internet by itself (no background connections). Download new versions yourself and replace tone-deaf.exe; settings and clips are kept."
-                              : L"tone deaf doesn't check for updates or connect anywhere by itself (the clip bot talks to Discord only while it's on). Download new versions yourself and replace tone-deaf.exe; settings and clips are kept.", 10);
+            const UpdateInfo& up = Update();
+            bool get = up.state == UpdateInfo::Available;
+            r = Row(u, x, ry, w, L"Updates", up.note.empty() ? L"Looks for a new version on GitHub, only when you press the button. Settings and clips are kept." : up.note, 200);
+            if (!dry && u.Button(Ui::Id(L"ab-update"), r, get ? L"Install " + up.version : L"Check for updates", 0, get, up.state != UpdateInfo::Working)) { if (get) UpdateInstall(); else UpdateCheck(); }
         });
     }
     EndScroll(u, sid, y + 60);

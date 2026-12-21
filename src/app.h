@@ -151,4 +151,13 @@ LRESULT LinkReceive(App& a, WPARAM from, LPARAM copydata);
 void LinkCommand(App& a, ULONG_PTR cmd, const std::wstring& arg);
 void LinkOpenUi(App& a, int page, const std::wstring& clip);
 void LinkUiExited(App& a);
+// in-app updater (src/update.cpp), main thread
+struct UpdateInfo { enum State { Idle, Working, Available } state = Idle; std::wstring version, note; };
+const UpdateInfo& Update();
+void UpdateCheck();
+void UpdateInstall();
+const std::wstring& AppVersion();
+bool NewerVersion(const std::wstring& a, const std::wstring& b);
+int WebGet(const std::string& url, std::string* out);   // src/bot.cpp: the HTTP status, 0 = no connection
+bool ReadRelease(const std::string& json, std::wstring* version, std::string* url, std::string* sha256);   // GitHub's latest release and its installer
 DWORD FindDiscordPid();   // src/games.cpp: Discord's main process (its sound plays in child processes)

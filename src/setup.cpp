@@ -1,6 +1,7 @@
 // tone-deaf-setup.exe: per-user installer (no admin) with tone-deaf.exe embedded as RCDATA 1.
 //   tone-deaf-setup.exe         no questions: install/upgrade to %LOCALAPPDATA%\Programs\tone-deaf (an older
 //                               Programs\TAO moves over), Start menu + desktop shortcuts, Apps & features entry, then start it
+//   tone-deaf-setup.exe /update the same, run by tone deaf's own update button: gives it time to close by itself first
 //   uninstall.exe /uninstall    (this same exe, copied into the install folder) removes tone deaf; clips are kept
 //   add /S to either for no dialogs
 #include <windows.h>
@@ -12,6 +13,7 @@ static const wchar_t* kUninstKey = L"Software\\Microsoft\\Windows\\CurrentVersio
 static const wchar_t* kOldUninstKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TAO";   // before 0.2.1
 static const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 static std::wstring g_dir;
+static bool g_update; // /update: tone deaf is closing by itself, wait for it
 static bool g_quiet;  // /S: no dialogs, TAO not started (scripted installs, tests)
 
 static std::wstring Known(REFKNOWNFOLDERID id) {
@@ -34,7 +36,9 @@ static void CloseRunning(const std::wstring& dir) {
         HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID);
         if (!h) continue;
         wchar_t path[MAX_PATH]; DWORD n = MAX_PATH;
-        if (QueryFullProcessImageNameW(h, 0, path, &n) && !lstrcmpiW(path, (dir + L"\\" + pe.szExeFile).c_str())) { TerminateProcess(h, 0); WaitForSingleObject(h, 3000); }
+        if (QueryFullProcessImageNameW(h, 0, path, &n) && !lstrcmpiW(path, (dir + L"\\" + pe.szExeFile).c_str())) {
+            if (!g_update || WaitForSingleObject(h, 10000) != WAIT_OBJECT_0) { TerminateProcess(h, 0); WaitForSingleObject(h, 3000); }
+        }
         CloseHandle(h);
     }
     CloseHandle(snap);
@@ -113,7 +117,7 @@ static int Install() {
     HKEY k;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, kUninstKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
         SetStr(k, L"DisplayName", L"tone deaf");
-        SetStr(k, L"DisplayVersion", L"0.3.1");
+        SetStr(k, L"DisplayVersion", L"0.3.2");
         SetStr(k, L"Publisher", L"tone deaf");
         SetStr(k, L"DisplayIcon", exe);
         SetStr(k, L"InstallLocation", g_dir);
@@ -156,5 +160,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmd, int) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     g_dir = Known(FOLDERID_LocalAppData) + L"\\Programs\\tone-deaf";
     g_quiet = wcsstr(cmd, L"/S");
+    g_update = wcsstr(cmd, L"/update");
     return wcsstr(cmd, L"/uninstall") ? Uninstall() : Install();
 }

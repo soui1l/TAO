@@ -348,6 +348,12 @@ int SelfTest(App& a, const std::wstring& out) {
         std::string ix = R"({"id":"1","type":2,"token":"t","member":{"user":{"id":"4242","username":"x"}},"data":{"name":"p","options":[{"type":3,"name":"clip","value":"caf\u00e9 \"clutch\""}]}})";
         std::wstring who; BotCmd ic;
         check(BotReadInteraction(ix, &who, &ic) && who == L"4242" && ic.name == L"p" && ic.arg == L"caf\u00e9 \"clutch\"", "clip bot: reads a / command from Discord (user, command, clip name)", 0);
+        std::wstring uv; std::string uu, us, hex(64, 'a'), link = "https://github.com/soui1l/tone-deaf/releases/download/v0.10.0/tone-deaf-setup.exe";
+        auto rel = [&](const std::string& url, const std::string& digest) {
+            return ReadRelease("{\"tag_name\":\"v0.10.0\",\"assets\":[{\"name\":\"tone-deaf-setup.exe\",\"digest\":" + digest + ",\"browser_download_url\":\"" + url + "\"}]}", &uv, &uu, &us); };
+        check(rel(link, "\"sha256:" + hex + "\"") && uv == L"0.10.0" && uu == link && us == hex && !rel(link, "null") && !rel("https://example.com/x.exe", "\"sha256:" + hex + "\""),
+              "updater: reads a GitHub release, refuses one without a checksum or from elsewhere", 0);
+        check(NewerVersion(L"0.10.0", L"0.9.3") && !NewerVersion(L"0.3.1", L"0.3.1") && !NewerVersion(L"0.3.0", L"0.3.1") && !NewerVersion(L"x", L"0.3.1"), "updater: compares versions", 0);
         std::wstring blob = BotProtectToken(L"MTU4.abc.def");
         check(blob.rfind(L"dpapi:", 0) == 0 && blob.find(L"MTU4") == std::wstring::npos && BotUnprotectToken(blob) == "MTU4.abc.def", "clip bot: the token is stored encrypted and reads back", 0);
         std::wstring out = T + L"tao_selftest_shrink.mp4";
