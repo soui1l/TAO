@@ -739,7 +739,7 @@ void SettingsPage(Ctx& pc) {
             if (!dry) { bool v = d.discord_rpc; if (u.Toggle(Ui::Id(L"dc-on"), r, &v)) { d.discord_rpc = v; Commit(c); } }
             if (!d.bot_token.empty() || g_owner_preview) {   // only the owner (the PC with the clip bot's token) changes where the button links
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"\"get\" button", L"Where it links (a public https:// page). Empty: no button.", 360);
+            r = Row(u, x, ry, w, L"\"use tone deaf\" button", L"Where it links (a public https:// page). Empty: no button.", 360);
             if (!dry) { std::wstring t = d.discord_url; if (u.TextInput(Ui::Id(L"dc-url"), r, &t, L"https://", true)) { d.discord_url = t; Commit(c); } }
             if (!d.discord_url.empty() && d.discord_url.rfind(L"https://", 0) != 0) {
                 Divider(u, x, ry, w);
@@ -755,20 +755,29 @@ void SettingsPage(Ctx& pc) {
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Bot token", d.bot_token.empty() ? L"Developer Portal > Bot > Reset Token, copy it, then press Paste. tone deaf keeps it encrypted; only your Windows account can read it."
                                                                      : L"Saved and encrypted: only your Windows account on this PC can read it.", 250);
-            if (!dry) {
-                if (u.Button(Ui::Id(L"bot-paste"), {r.x, r.y, 132, r.h}, L"Paste token")) {
+            auto secret = [&](const wchar_t* paste_id, const wchar_t* forget_id, const wchar_t* label, std::wstring& field, bool (*fits)(const std::wstring&),
+                              const wchar_t* none, const wchar_t* saved) {   // Paste (encrypted, clipboard emptied) and Remove
+                if (u.Button(Ui::Id(paste_id), {r.x, r.y, 132, r.h}, label)) {
                     std::wstring t = ClipboardText();
-                    std::wstring blob = LooksLikeToken(t) ? BotProtectToken(t) : L"";
-                    if (blob.empty()) u.Toast(L"There's no bot token on the clipboard. Copy it in the Developer Portal first.", true);
+                    std::wstring blob = fits(t) ? BotProtectToken(t) : L"";
+                    if (blob.empty()) u.Toast(none, true);
                     else {
-                        d.bot_token = blob; Commit(c);
+                        field = blob; Commit(c);
                         if (OpenClipboard(nullptr)) { EmptyClipboard(); CloseClipboard(); }   // don't leave it lying around
-                        u.Toast(L"Token saved (and cleared from the clipboard)");
+                        u.Toast(saved);
                     }
                     SecureZeroMemory(t.data(), t.size() * sizeof(wchar_t));
                 }
-                if (!d.bot_token.empty() && u.Button(Ui::Id(L"bot-forget"), {r.x + 140, r.y, 110, r.h}, L"Remove")) { d.bot_token.clear(); Commit(c); }
-            }
+                if (!field.empty() && u.Button(Ui::Id(forget_id), {r.x + 140, r.y, 110, r.h}, L"Remove")) { field.clear(); Commit(c); }
+            };
+            if (!dry) secret(L"bot-paste", L"bot-forget", L"Paste token", d.bot_token, LooksLikeToken, L"There's no bot token on the clipboard. Copy it in the Developer Portal first.",
+                             L"Token saved (and cleared from the clipboard)");
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Valorant key", d.val_key.empty() ? L"For ,val: a free HenrikDev API key (their Discord, #get-a-key, VALORANT Basic Key). Copy it, then press Paste. Kept encrypted like the token."
+                                                                     : L"Saved and encrypted. ,val uses it to look up Valorant stats.", 250);
+            if (!dry) secret(L"val-paste", L"val-forget", L"Paste key", d.val_key, [](const std::wstring& t) {   // HDEV-xxxxxxxx-xxxx-...
+                return t.rfind(L"HDEV-", 0) == 0 && t.size() < 80 && std::all_of(t.begin(), t.end(), [](wchar_t ch) { return iswalnum(ch) || ch == L'-'; }); },
+                L"There's no HenrikDev key (HDEV-...) on the clipboard.", L"Valorant key saved (and cleared from the clipboard)");
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Add the bot", L"To a server, or to your apps for /p in any chat. Only you can use the commands (your Discord accounts on this PC, and the bot's owner): they post the clips on this PC.", 298);
             if (!dry) {
@@ -780,7 +789,7 @@ void SettingsPage(Ctx& pc) {
             r = Row(u, x, ry, w, L"Developer Portal", L"Turn on Message Content (Bot page) and User Install (Installation page). Turn off Public Bot so only you can add it to servers.", 134);
             if (!dry && u.Button(Ui::Id(L"bot-portal"), r, L"Open portal")) OpenWithShell(L"https://discord.com/developers/applications/" + AppId() + L"/bot");
             Divider(u, x, ry, w);
-            Row(u, x, ry, w, L"Commands", L",p name  post a clip (no name: your newest)    ,list words  find clips, then ,p 2    ,game name    ,random    ,fav    ,info name    ,help\nThe same with / in any chat, with clip names suggested as you type. Clips over Discord's limit are shrunk first.", 10);
+            Row(u, x, ry, w, L"Commands", L",p name  post a clip (no name: your newest)    ,list words  find clips, then ,p 2    ,game name    ,fav    ,cmds\n,val name#tag  last 10 matches    ,val profile name#tag  rank, win rate, KDA    ,roblox name    ,music song (none: random)\nThe same with / in any chat, with clip names suggested as you type. Clips over Discord's limit are shrunk first.", 10);
         });
     }
 

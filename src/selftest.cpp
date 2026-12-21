@@ -330,6 +330,16 @@ int SelfTest(App& a, const std::wstring& out) {
         bool p2 = BotParse(L",LIST", &bc) && bc.name == L"list" && bc.arg.empty();
         bool p3 = !BotParse(L"hello ,p x", &bc) && !BotParse(L",pizza time", &bc) && !BotParse(L",", &bc);
         check(p1 && p2 && p3, "clip bot: reads ,p and ,list and ignores other messages", 0);
+        std::wstring vn, vt; bool vp = false;
+        bool v1 = BotParse(L",val profile \"sai nara#demon\"", &bc) && bc.name == L"val" && !BotParse(L",help", &bc) && !BotParse(L",last", &bc);
+        bool v2 = BotValId(L"profile \u201csai nara#demon\u201d", &vn, &vt, &vp) && vn == L"sai nara" && vt == L"demon" && vp;
+        bool v3 = BotValId(L"\"a#b#1\"", &vn, &vt, &vp) && vn == L"a#b" && vt == L"1" && !vp && !BotValId(L"profile nobody", &vn, &vt, &vp);
+        check(v1 && v2 && v3, "clip bot: reads ,val and Riot IDs (quotes, spaces, profile); ,help and ,last are gone", 0);
+        std::string vm = R"({"metadata":{"map":"Bind","mode":"Competitive","rounds_played":19,"game_start":1766300000},"rounds":[{"x":"]}\"["}],"kills":[[1,{"a":[]}]],)"
+                         R"("players":{"all_players":[{"puuid":"me","team":"Red","character":"Reyna","damage_made":2812,"stats":{"score":4408,"kills":17,"deaths":8,"assists":3,"headshots":16,"bodyshots":30,"legshots":4}}]},)"
+                         R"("teams":{"red":{"has_won":true,"rounds_won":13,"rounds_lost":6},"blue":{"has_won":false,"rounds_won":6,"rounds_lost":13}}})";
+        check(BotValLine(vm, "me").find(L"**13\u20136** Bind \u00b7 Reyna \u00b7 **17/8/3** \u00b7 232 ACS \u00b7 32% HS \u00b7 <t:1766300000:R>") != std::wstring::npos,
+              "clip bot: a Valorant match becomes one line (rounds and kills skipped)", 0);
         std::vector<std::wstring> names = {L"nagi1", L"nagi", L"Roblox Game Client 2", L"3v1", L"bangbangchiken"};
         auto pick = [&](const std::wstring& q) { std::wstring top; int ts = 0; for (auto& n : names) { int s = BotScore(n, q); if (s > ts) { ts = s; top = n; } } return top; };
         check(pick(L"nagi") == L"nagi" && pick(L"game client") == L"Roblox Game Client 2" && pick(L"RGC2") == L"Roblox Game Client 2" &&
@@ -392,8 +402,8 @@ int SelfTest(App& a, const std::wstring& out) {
         std::string j = DiscordActivityJson(ds);
         ds.url.clear();
         std::string k = DiscordActivityJson(ds);
-        check(j.find("\"details\":\"tao\"") != std::string::npos && j.find("\"label\":\"get\",\"url\":\"https://github.com/soui1l/TAO\"") != std::string::npos &&
-              k.find("buttons") == std::string::npos && j.find("Deadlock") == std::string::npos, "discord: \"tao\" + the get button (none without a link)", (double)j.size());
+        check(j.find("\"details\":\"xoxo\"") != std::string::npos && j.find("\"label\":\"use tone deaf\",\"url\":\"https://github.com/soui1l/TAO\"") != std::string::npos &&
+              k.find("buttons") == std::string::npos && j.find("Deadlock") == std::string::npos, "discord: \"xoxo\" + the use tone deaf button (none without a link)", (double)j.size());
     }
     // --- Discord: handshake + status over the local pipe, against a stand-in for the Discord app (skipped if Discord runs) ---
     if (!DiscordRunning()) {

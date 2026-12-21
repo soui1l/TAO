@@ -118,7 +118,7 @@ bool DiscordProbeUser();                       // ask the Discord app on this PC
 
 // Clip bot (src/bot.cpp): the user's own Discord bot posts their clips (",p name" / "/p name"). Runs in the recorder
 // while it's on. The token is kept DPAPI-encrypted in tao.ini: only this Windows user on this PC can read it.
-void BotUpdate(bool on, const std::wstring& token_blob);   // cheap when nothing changed
+void BotUpdate(bool on, const std::wstring& token_blob, const std::wstring& valorant_key_blob);   // cheap when nothing changed
 std::wstring BotStatus();                                   // one line for Settings > Discord
 std::wstring BotProtectToken(const std::wstring& token);    // -> what goes in tao.ini ("" on failure)
 std::string BotUnprotectToken(const std::wstring& blob);
@@ -127,6 +127,8 @@ struct BotCmd { std::wstring name, arg; };
 bool BotParse(const std::wstring& text, BotCmd* out);       // ",p clutch" -> {p, clutch}
 int BotScore(const std::wstring& name, const std::wstring& query);   // 0 = no match, higher = better
 bool BotReadInteraction(const std::string& json, std::wstring* user, BotCmd* c);   // a / command's user and command
+bool BotValId(const std::wstring& arg, std::wstring* name, std::wstring* tag, bool* profile);   // ,val [profile] "name#tag"
+std::wstring BotValLine(const std::string& match_json, const std::string& puuid);   // one Valorant match as one line
 
 inline const wchar_t* kGetUrl = L"https://github.com/soui1l/tone-deaf";   // the Discord "get" button for everyone but the owner
 inline int ThemeIconRes(int theme) { return theme >= 0 && theme < 3 ? 11 + theme : 1; }   // icon resource for an ASCII theme (1 = the app icon)
@@ -180,9 +182,10 @@ struct Settings {
     InputStyle input;                   // keyboard + mouse in clips
     // Discord: "TAO" on the user's Discord profile (only via the Discord app on this PC); optional download button
     bool discord_rpc = true, discord_game = true;
-    std::wstring discord_url = kGetUrl;   // the "get" button
+    std::wstring discord_url = kGetUrl;   // the "use tone deaf" button
     bool bot = false;                   // clip bot (Settings > Discord)
     std::wstring bot_token;             // DPAPI-encrypted ("dpapi:...")
+    std::wstring val_key;               // HenrikDev API key for ,val, DPAPI-encrypted like the token
     // hotkeys: action key -> combo ("" = off)
     std::vector<std::pair<std::wstring, std::wstring>> hotkeys;
     // games

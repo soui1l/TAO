@@ -44,6 +44,13 @@ std::wstring Md(const std::wstring& s) {   // Discord markdown: clip names show 
     for (wchar_t c : s) { if (wcschr(L"*_~`|>\\", c)) o += L'\\'; o += c; }
     return o;
 }
+std::wstring N(double x) { return std::to_wstring((long long)x); }
+std::wstring F(double x, int digits) { wchar_t b[32]; swprintf(b, 32, L"%.*f", digits, x); return b; }
+std::string Url(const std::wstring& w) {   // percent-encoded, for a path or a query
+    std::string o;
+    for (unsigned char ch : U8(w)) { if (isalnum(ch) || (ch && strchr("-_.~", ch))) o += (char)ch; else { char b[4]; snprintf(b, 4, "%%%02X", ch); o += b; } }
+    return o;
+}
 uint64_t FileSize(const std::wstring& p) {
     WIN32_FILE_ATTRIBUTE_DATA a;
     return GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &a) ? ((uint64_t)a.nFileSizeHigh << 32) | a.nFileSizeLow : 0;
@@ -60,6 +67,16 @@ struct J {
 };
 struct Parser {
     const char *p, *e;   // the text is a std::string, so *e is a '\0'
+    bool lean = false;   // leave out "rounds" and "kills": most of a Valorant match, never shown
+    void Skip() {        // one whole object or array, unread
+        for (int depth = 0; p < e;) {
+            char ch = *p++;
+            if (ch == '"') { while (p < e && *p != '"') p += *p == '\\' ? 2 : 1; p++; }
+            else if (ch == '{' || ch == '[') depth++;
+            else if ((ch == '}' || ch == ']') && --depth == 0) return;
+        }
+        p = e;
+    }
     void Ws() { while (p < e && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) p++; }
     bool Lit(const char* w) { size_t n = strlen(w); if ((size_t)(e - p) >= n && !memcmp(p, w, n)) { p += n; return true; } return false; }
     unsigned Hex4() { unsigned v = 0; for (int i = 0; i < 4 && p < e; i++, p++) v = v * 16 + (*p <= '9' ? *p - '0' : (*p | 32) - 'a' + 10); return v; }
@@ -88,7 +105,11 @@ struct Parser {
         if (p >= e || depth > 64) return v;
         if (*p == '{') {
             v.t = J::Obj; p++; Ws();
-            while (p < e && *p == '"') { std::string k = Str(); Ws(); if (*p == ':') p++; v.o.emplace_back(k, Val(depth + 1)); Ws(); if (*p == ',') p++; Ws(); }
+            while (p < e && *p == '"') {
+                std::string k = Str(); Ws(); if (*p == ':') p++; Ws();
+                if (lean && (*p == '[' || *p == '{') && (k == "rounds" || k == "kills")) Skip(); else v.o.emplace_back(k, Val(depth + 1));
+                Ws(); if (*p == ',') p++; Ws();
+            }
             p++;
         } else if (*p == '[') {
             v.t = J::Arr; p++; Ws();
@@ -102,7 +123,7 @@ struct Parser {
         return v;
     }
 };
-J ParseJson(const std::string& s) { Parser ps{s.data(), s.data() + s.size()}; return ps.Val(); }
+J ParseJson(const std::string& s, bool lean = false) { Parser ps{s.data(), s.data() + s.size(), lean}; return ps.Val(); }
 
 // ---------------------------------------------------------------- the clips, fresh from disk
 struct Clip { std::wstring path, name, game; int64_t mtime = 0; uint64_t size = 0; double dur = 0; bool fav = false; };
@@ -174,7 +195,7 @@ std::string Unprotect(const std::wstring& blob) {
 
 // ---------------------------------------------------------------- one run of the bot (a new one when the token changes)
 constexpr const char* kBoundary = "taoClipBot9f3a7c2e";
-const wchar_t* kNames[] = {L"p", L"last", L"list", L"game", L"random", L"fav", L"info", L"help"};
+const wchar_t* kNames[] = {L"p", L"list", L"game", L"fav", L"val", L"roblox", L"music", L"cmds"};
 
 struct Bot {
     std::string token, app, me, owner;
@@ -241,6 +262,35 @@ struct Bot {
         return 0;
     }
 
+    // A GET (or a POST of JSON) to another site: Valorant stats, Roblox, songs. to_file: the answer goes there.
+    int Web(const std::string& url, std::string* out, const std::string& hdr = "", const std::string& body = "", const std::wstring& to_file = L"") {
+        if (out) out->clear();
+        size_t h = url.find('/', 8);
+        if (url.rfind("https://", 0) != 0 || h == std::string::npos) return 0;
+        int code = 0;
+        HINTERNET c = WinHttpConnect(ses, W(url.substr(8, h - 8)).c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
+        HINTERNET r = c ? WinHttpOpenRequest(c, body.empty() ? L"GET" : L"POST", W(url.substr(h)).c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
+        FILE* f = to_file.empty() ? nullptr : _wfopen(to_file.c_str(), L"wb");
+        if (r && (to_file.empty() || f)) {
+            WinHttpSetTimeouts(r, 10000, 10000, 30000, 30000);
+            DWORD dec = WINHTTP_DECOMPRESSION_FLAG_ALL, st = 0, sl = sizeof st;
+            WinHttpSetOption(r, WINHTTP_OPTION_DECOMPRESSION, &dec, sizeof dec);   // Valorant matches come about 10x smaller
+            std::wstring hd = W(hdr + (body.empty() ? "" : "Content-Type: application/json\r\n"));
+            if (WinHttpSendRequest(r, hd.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : hd.c_str(), hd.empty() ? 0 : (DWORD)-1, (LPVOID)body.data(), (DWORD)body.size(), (DWORD)body.size(), 0) &&
+                WinHttpReceiveResponse(r, nullptr) &&
+                WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &st, &sl, WINHTTP_NO_HEADER_INDEX)) {
+                code = (int)st;
+                char buf[16384]; size_t total = 0;
+                for (DWORD got = 0; !stop && WinHttpReadData(r, buf, sizeof buf, &got) && got && (total += got) < (32u << 20);) { if (f) fwrite(buf, 1, got, f); else if (out) out->append(buf, got); }
+            }
+        }
+        if (f) fclose(f);
+        if (r) WinHttpCloseHandle(r);
+        if (c) WinHttpCloseHandle(c);
+        if (code >= 400) Log("bot: %s -> %d", url.substr(0, h).c_str(), code);   // host only: never the key
+        return code;
+    }
+
     // A copy of a clip that fits under `bytes`, made by its own short-lived process (one at a time: the game comes first).
     bool Shrink(const std::wstring& in, const std::wstring& out, double bytes) {
         static std::mutex one; std::lock_guard<std::mutex> l(one);
@@ -266,10 +316,11 @@ struct Bot {
             }
             std::wstring safe = clip.name;
             for (auto& c : safe) if (c < 32 || c == L'"' || c == L'\\') c = L'_';
-            std::string fname = Js(U8(safe) + ".mp4");
+            bool mp3 = clip.path.size() > 4 && _wcsicmp(clip.path.c_str() + clip.path.size() - 4, L".mp3") == 0;   // a song preview
+            std::string fname = Js(U8(safe) + (mp3 ? ".mp3" : ".mp4"));
             std::string head = std::string("--") + kBoundary + "\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n" +
                                json + ",\"attachments\":[{\"id\":0,\"filename\":" + fname + "}]}\r\n--" + kBoundary +
-                               "\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=" + fname + "\r\nContent-Type: video/mp4\r\n\r\n";
+                               "\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=" + fname + "\r\nContent-Type: " + (mp3 ? "audio/mpeg" : "video/mp4") + "\r\n\r\n";
             std::string resp;
             uint64_t sent = FileSize(file);
             int code = Rest(method, path, head, &resp, file, std::string("\r\n--") + kBoundary + "--\r\n");
@@ -284,30 +335,210 @@ struct Bot {
     }
 };
 
-// ---------------------------------------------------------------- commands
-struct Reply { std::wstring text; Clip clip; bool priv = false; };   // clip.path set: post that clip; priv: only the asker sees it (/ commands)
+// ---------------------------------------------------------------- replies: every answer is an embed (a card)
+struct Embed { std::wstring author, icon, title, url, desc, thumb, image, footer; std::vector<std::pair<std::wstring, std::wstring>> fields; };
+std::string EmbedJson(const Embed& e) {   // within Discord's limits (256 / 4096 / 1024 characters)
+    auto cut = [](const std::wstring& s, size_t n) { return Jw(s.size() > n ? s.substr(0, n - 1) + L"\u2026" : s); };
+    std::string o;
+    auto put = [&](const char* k, const std::string& v) { o += (o.empty() ? "\"" : ",\"") + std::string(k) + "\":" + v; };
+    if (!e.author.empty()) put("author", "{\"name\":" + cut(e.author, 256) + (e.icon.empty() ? "" : ",\"icon_url\":" + Jw(e.icon)) + "}");
+    if (!e.title.empty()) put("title", cut(e.title, 256));
+    if (!e.url.empty()) put("url", Jw(e.url));
+    if (!e.desc.empty()) put("description", cut(e.desc, 4096));
+    if (!e.thumb.empty()) put("thumbnail", "{\"url\":" + Jw(e.thumb) + "}");
+    if (!e.image.empty()) put("image", "{\"url\":" + Jw(e.image) + "}");
+    if (!e.footer.empty()) put("footer", "{\"text\":" + cut(e.footer, 2048) + "}");
+    std::string f;
+    for (auto& [n, v] : e.fields) f += (f.empty() ? "{\"name\":" : ",{\"name\":") + cut(n, 256) + ",\"value\":" + cut(v.empty() ? L"\u2013" : v, 1024) + ",\"inline\":true}";
+    if (!f.empty()) put("fields", "[" + f + "]");
+    return "{" + o + "}";
+}
+std::string Msg(const Embed& e) { return "{\"embeds\":[" + EmbedJson(e) + "],\"allowed_mentions\":{\"parse\":[]}"; }   // without its closing brace
+std::string Oops(const std::wstring& t) { Embed e; e.desc = t; return Msg(e) + "}"; }
 
+struct Reply { Embed e; Clip clip; bool priv = false, temp = false; };   // clip.path set: post that file (temp: delete it after); priv: only the asker sees it (/ commands)
+Reply Say(const std::wstring& t) { Reply r; r.e.desc = t; r.priv = true; return r; }
+std::wstring Failed(const wchar_t* what, int code) { return L"Couldn't reach " + std::wstring(what) + (code ? L" (it answered " + N(code) + L")." : std::wstring(L".")); }
+
+// ---------------------------------------------------------------- Valorant (HenrikDev's API: a free key, pasted in Settings), Roblox, songs
+std::wstring g_valkey;   // the Valorant key, DPAPI-encrypted (under g_sm)
+struct ValStats { int games = 0, wins = 0, losses = 0, k = 0, d = 0, a = 0, score = 0, rounds = 0, dmg = 0, hs = 0, shots = 0; std::map<std::wstring, int> agents; };
+
+// One match, one line (green square "13-6 Bind, Reyna, 17/8/3, 232 ACS, 32% HS, 2 hours ago"), counted into st.
+std::wstring ValLine(const J& m, const std::string& puuid, ValStats& st) {
+    const J* me = nullptr;
+    for (auto& p : m["players"]["all_players"].a) if (p["puuid"].s == puuid) me = &p;
+    if (!me) return L"";
+    const J &meta = m["metadata"], &s = (*me)["stats"];
+    std::string team = (*me)["team"].s;
+    for (auto& ch : team) ch = (char)tolower((unsigned char)ch);
+    const J& t = m["teams"][team.c_str()];   // not there in deathmatch
+    int rounds = std::max(1, (int)meta["rounds_played"].n), shots = (int)(s["headshots"].n + s["bodyshots"].n + s["legshots"].n);
+    std::wstring agent = W((*me)["character"].s), mode = W(meta["mode"].s), res = L"\u2b1c ";
+    if (t.t == J::Obj) {
+        int won = (int)t["rounds_won"].n, lost = (int)t["rounds_lost"].n;
+        res = (won == lost ? L"\u2b1c **" : won > lost ? L"\U0001F7E9 **" : L"\U0001F7E5 **") + N(won) + L"\u2013" + N(lost) + L"** ";
+        if (won != lost) (won > lost ? st.wins : st.losses)++;
+    }
+    st.games++; st.k += (int)s["kills"].n; st.d += (int)s["deaths"].n; st.a += (int)s["assists"].n; st.score += (int)s["score"].n; st.rounds += rounds;
+    st.dmg += (int)(*me)["damage_made"].n; st.hs += (int)s["headshots"].n; st.shots += shots; st.agents[agent]++;
+    return res + W(meta["map"].s) + (mode.empty() || mode == L"Competitive" ? L"" : L" \u00b7 " + mode) + L" \u00b7 " + agent + L" \u00b7 **" + N(s["kills"].n) + L"/" +
+           N(s["deaths"].n) + L"/" + N(s["assists"].n) + L"** \u00b7 " + N(s["score"].n / rounds) + L" ACS \u00b7 " + N(shots ? s["headshots"].n * 100 / shots : 0) +
+           L"% HS \u00b7 <t:" + N(meta["game_start"].n) + L":R>";
+}
+
+// ",val name#tag": the last 10 matches. ",val profile name#tag": rank, peak, win rate, KDA and the rest over those matches.
+Reply Val(Bot& b, const std::wstring& arg, bool slash) {
+    std::wstring name, tag; bool prof = false;
+    if (!BotValId(arg, &name, &tag, &prof)) return Say(slash ? L"Type the Riot ID with its tag, like `/val name#1234`" : L"Type the Riot ID with its tag: `,val name#1234`, or `,val profile name#1234`");
+    std::string key;
+    { std::lock_guard<std::mutex> l(g_sm); key = Unprotect(g_valkey); }
+    if (key.empty()) return Say(L"Valorant stats need a free HenrikDev API key: paste it in tone deaf, Settings > Discord > Clip bot.");
+    std::string out, hdr = "Authorization: " + key + "\r\n", id = "/" + Url(name) + "/" + Url(tag), api = "https://api.henrikdev.xyz/valorant";
+    int code = b.Web(api + "/v1/account" + id, &out, hdr);
+    if (code == 404) return Say(L"No Valorant account called **" + Md(name) + L"#" + Md(tag) + L"**.");
+    if (code == 401 || code == 403) return Say(L"The Valorant key doesn't work. Paste a new one in tone deaf (Settings > Discord).");
+    if (code == 429) return Say(L"Too many Valorant lookups right now. Try again in a minute.");
+    if (code != 200) return Say(Failed(L"the Valorant stats service", code));
+    J acc = ParseJson(out), mmr, ms;
+    const J& a = acc["data"];
+    id = "/" + a["region"].s + id;
+    if (b.Web(api + "/v2/mmr" + id, &out, hdr) == 200) mmr = ParseJson(out);
+    if (b.Web(api + "/v3/matches" + id + "?size=10", &out, hdr) == 200) ms = ParseJson(out, true);   // without rounds and kills: most of the data
+    out = std::string();
+    const J& cur = mmr["data"]["current_data"];
+    std::wstring tier = W(cur["currenttierpatched"].s), rr = tier.empty() || tier == L"Unrated" ? L"" : L" \u00b7 " + N(cur["ranking_in_tier"].n) + L" RR";
+    if (tier.empty()) tier = L"Unrated";
+    ValStats st;
+    std::wstring lines;
+    for (auto& m : ms["data"].a) { std::wstring l = ValLine(m, a["puuid"].s, st); if (!l.empty()) lines += l + L"\n"; }
+    Reply r;
+    r.e.author = W(a["name"].s) + L"#" + W(a["tag"].s) + L" \u00b7 Level " + N(a["account_level"].n);
+    r.e.icon = W(a["card"]["small"].s);
+    r.e.thumb = W(cur["images"]["small"].s);
+    if (!prof) {
+        r.e.desc = L"Rank **" + tier + L"**" + rr + L"\n\n" + (lines.empty() ? L"No recent matches." : lines);
+        r.e.footer = L"Last " + N(st.games) + L" matches";
+        return r;
+    }
+    auto f = [&](const wchar_t* n, const std::wstring& v) { r.e.fields.push_back({n, v}); };
+    const J& peak = mmr["data"]["highest_rank"];
+    std::wstring region = W(a["region"].s);
+    for (auto& ch : region) ch = towupper(ch);
+    f(L"Rank", tier + rr);
+    f(L"Peak", W(peak["patched_tier"].s) + (peak["season"].s.empty() ? L"" : L" (" + W(peak["season"].s) + L")"));
+    f(L"Region", region);
+    if (st.games) {
+        double g = st.games, rd = st.rounds, d = std::max(1, st.d);
+        auto top = std::max_element(st.agents.begin(), st.agents.end(), [](auto& x, auto& y) { return x.second < y.second; });
+        f(L"Win rate", N(st.wins * 100.0 / std::max(1, st.wins + st.losses)) + L"% (" + N(st.wins) + L"W " + N(st.losses) + L"L)");
+        f(L"KDA", F((st.k + st.a) / d, 2) + L" (" + F(st.k / g, 1) + L" / " + F(st.d / g, 1) + L" / " + F(st.a / g, 1) + L")");
+        f(L"K/D", F(st.k / d, 2));
+        f(L"ACS", N(st.score / rd));
+        f(L"ADR", N(st.dmg / rd));
+        f(L"Headshots", N(st.hs * 100.0 / std::max(1, st.shots)) + L"%");
+        f(L"Main agent", top->first + L" (" + N(top->second) + L" of " + N(st.games) + L")");
+    }
+    r.e.image = W(a["card"]["wide"].s);
+    r.e.footer = st.games ? L"Win rate and stats from the last " + N(st.games) + L" matches" : L"No recent matches";
+    return r;
+}
+
+Reply Roblox(Bot& b, const std::wstring& arg) {   // avatar picture and profile link (Roblox's public API, no key)
+    std::wstring name;
+    for (wchar_t ch : arg) if (iswalnum(ch) || ch == L'_') name += ch;   // usernames are letters, digits and _ (drops quotes and @)
+    if (name.empty()) return Say(L"Type a Roblox username: `,roblox name`");
+    std::string out;
+    int code = b.Web("https://users.roblox.com/v1/usernames/users", &out, "", "{\"usernames\":[" + Jw(name) + "],\"excludeBannedUsers\":false}");
+    J found = ParseJson(out);
+    if (found["data"].a.empty()) return Say(code == 200 ? L"No Roblox user called **" + Md(name) + L"**." : Failed(L"Roblox", code));
+    const J& u = found["data"].a[0];
+    std::string id = std::to_string((long long)u["id"].n);
+    b.Web("https://users.roblox.com/v1/users/" + id, &out);
+    J info = ParseJson(out);
+    Reply r;
+    for (int i = 0; i < 3 && r.e.image.empty(); i++) {   // a new avatar picture can take a moment to render
+        if (i) b.Wait(1500);
+        b.Web("https://thumbnails.roblox.com/v1/users/avatar?userIds=" + id + "&size=420x420&format=Png", &out);
+        J t = ParseJson(out);
+        if (!t["data"].a.empty() && t["data"].a[0]["state"].s == "Completed") r.e.image = W(t["data"].a[0]["imageUrl"].s);
+    }
+    std::wstring url = L"https://www.roblox.com/users/" + W(id) + L"/profile", about = W(info["description"].s);
+    int y = 0, mo = 0, d = 0;
+    sscanf(info["created"].s.c_str(), "%d-%d-%d", &y, &mo, &d);
+    tm joined{}; joined.tm_year = y - 1900; joined.tm_mon = mo - 1; joined.tm_mday = d;
+    r.e.title = Md(W(u["displayName"].s)) + L" (@" + Md(W(u["name"].s)) + L")";
+    r.e.url = url;
+    r.e.desc = (about.empty() ? L"" : Md(about.substr(0, 300)) + L"\n\n") + L"[Open profile](" + url + L")" +
+               (y > 2000 ? L" \u00b7 Joined <t:" + N((double)_mkgmtime(&joined)) + L":D>" : L"") + (info["isBanned"].b ? L" \u00b7 Banned" : L"");
+    r.e.footer = L"Roblox";
+    return r;
+}
+
+Reply Music(Bot& b, const std::wstring& arg) {   // a song (Deezer's public API, no key), with its 30-second preview to play in the chat
+    std::wstring q;
+    for (wchar_t ch : arg) if (ch != L'"') q += ch;
+    q = Trim(q);
+    std::string out;
+    int code = b.Web(q.empty() ? "https://api.deezer.com/chart/0/tracks?limit=100" : "https://api.deezer.com/search?limit=1&q=" + Url(q), &out);
+    J found = ParseJson(out);
+    const auto& v = found["data"].a;
+    if (v.empty()) return Say(code == 200 && !q.empty() ? L"No song found for \"" + Md(q) + L"\"." : Failed(L"the song search", code));
+    static std::mt19937 rng(std::random_device{}());
+    const J& s = q.empty() ? v[std::uniform_int_distribution<size_t>(0, v.size() - 1)(rng)] : v[0];   // no name: one of today's top 100
+    std::wstring title = W(s["title"].s), artist = W(s["artist"]["name"].s), link = W(s["link"].s), find = W(Url(artist + L" " + title));
+    Reply r;
+    r.e.author = q.empty() ? L"Random song" : L"Song";
+    r.e.title = Md(title);
+    r.e.url = link;
+    r.e.thumb = W(s["album"]["cover_big"].s);
+    r.e.desc = L"by **" + Md(artist) + L"**" + (s["album"]["title"].s.empty() ? L"" : L" \u00b7 " + Md(W(s["album"]["title"].s))) + L" \u00b7 " + Dur(s["duration"].n) +
+               L"\n[YouTube](https://www.youtube.com/results?search_query=" + find + L") \u00b7 [Spotify](https://open.spotify.com/search/" + find + L") \u00b7 [Deezer](" + link + L")";
+    wchar_t t[MAX_PATH]; GetTempPathW(MAX_PATH, t);
+    std::wstring mp3 = std::wstring(t) + L"tao-bot-" + std::to_wstring(GetTickCount64()) + L".mp3";
+    if (!s["preview"].s.empty() && b.Web(s["preview"].s, nullptr, "", "", mp3) == 200 && FileSize(mp3) > 1000) {
+        r.clip.path = mp3; r.clip.name = artist + L" - " + title; r.temp = true; r.e.footer = L"30-second preview";
+    } else DeleteFileW(mp3.c_str());
+    return r;
+}
+
+// ---------------------------------------------------------------- commands
 Reply Do(Bot& b, const std::string& user, const BotCmd& c, bool slash) {
-    std::vector<Clip> v = Clips();
     std::wstring pre = slash ? L"/" : L",";
+    if (c.name == L"val") return Val(b, c.arg, slash);
+    if (c.name == L"roblox") return Roblox(b, c.arg);
+    if (c.name == L"music") return Music(b, c.arg);
+    if (c.name == L"cmds") {
+        Reply r = Say(L"**Clips**\n`" + pre + L"p name` post a clip (no name: your newest)\n`" + pre + L"list words` find clips, then `" + pre + L"p 2`\n`" + pre +
+                      L"game name` your newest clip from a game\n`" + pre + L"fav` your favorites\n\n**Games**\n`" + pre + L"val name#tag` last 10 Valorant matches\n`" +
+                      (slash ? L"/val name#tag profile:True" : L",val profile name#tag") + L"` rank, win rate, KDA\n`" + pre +
+                      L"roblox name` avatar and profile link\n\n**Music**\n`" + pre + L"music song` a song with a preview to play (no name: a random one)");
+        r.e.title = L"tone deaf bot";
+        return r;
+    }
+    std::vector<Clip> v = Clips();
     Reply r;
     auto post = [&](const Clip& x) {
+        std::wstring g = x.game.empty() || x.game == x.name ? L"" : Md(x.game), d = x.dur > 0 ? Dur(x.dur) : L"";
         r.clip = x;
-        r.text = L"**" + Md(x.name) + L"**" + (x.game.empty() || x.game == x.name ? L"" : L" \u00b7 " + Md(x.game)) + (x.dur > 0 ? L" \u00b7 " + Dur(x.dur) : L"");
+        r.e.title = Md(x.name);
+        r.e.desc = g + (g.empty() || d.empty() ? L"" : L" \u00b7 ") + d;
+        r.e.footer = L"Saved " + When(x.mtime);
         return r;
     };
-    auto say = [&](const std::wstring& t) { r.text = t; r.priv = true; return r; };
     auto list = [&](std::vector<Clip> m, const std::wstring& title) {
         if (m.size() > 10) m.resize(10);
         std::vector<std::wstring> paths;
-        std::wstring t = title + L"\n";
+        r = Say(L"");
+        r.e.title = title;
         for (size_t i = 0; i < m.size(); i++) {
             paths.push_back(m[i].path);
-            t += std::to_wstring(i + 1) + L". **" + Md(m[i].name) + L"**" + (m[i].game.empty() ? L"" : L" \u00b7 " + Md(m[i].game)) +
-                 (m[i].dur > 0 ? L" \u00b7 " + Dur(m[i].dur) : L"") + L" \u00b7 " + When(m[i].mtime) + L"\n";
+            r.e.desc += N((double)i + 1) + L". **" + Md(m[i].name) + L"**" + (m[i].game.empty() ? L"" : L" \u00b7 " + Md(m[i].game)) +
+                        (m[i].dur > 0 ? L" \u00b7 " + Dur(m[i].dur) : L"") + L" \u00b7 " + When(m[i].mtime) + L"\n";
         }
         { std::lock_guard<std::mutex> l(b.m); b.lists[user] = paths; }
-        return say(t + L"Post one with `" + pre + L"p 1`");
+        r.e.footer = L"Post one with " + pre + L"p 1";
+        return r;
     };
     auto best = [&](const std::wstring& q) -> const Clip* {
         if (!q.empty() && q.size() <= 2 && std::all_of(q.begin(), q.end(), [](wchar_t ch) { return iswdigit(ch) != 0; })) {   // "3": from their last list
@@ -320,50 +551,42 @@ Reply Do(Bot& b, const std::string& user, const BotCmd& c, bool slash) {
         for (auto& x : v) { int s = BotScore(x.name, q); if (s > ts) { ts = s; top = &x; } }   // ties: the newest (v is newest first)
         return top;
     };
-    if (c.name == L"help")
-        return say(L"**tone deaf clip bot**\n`" + pre + L"p name` post a clip (no name: your newest)\n`" + pre + L"last` your newest clip\n`" + pre +
-                   L"list words` find clips, then `" + pre + L"p 2`\n`" + pre + L"game name` newest clip from a game\n`" + pre + L"random game` a random clip\n`" +
-                   pre + L"fav` your favorites\n`" + pre + L"info name` length, size and date");
-    if (v.empty()) return say(L"No clips yet. Press your save-replay hotkey in a game first.");
-    if (c.name == L"last" || (c.name == L"p" && c.arg.empty())) return post(v[0]);
-    if (c.name == L"p") { if (auto x = best(c.arg)) return post(*x); return say(L"No clip matches \"" + c.arg + L"\". Try `" + pre + L"list " + c.arg + L"`"); }
+    if (v.empty()) return Say(L"No clips yet. Press your save-replay hotkey in a game first.");
+    if (c.name == L"p") {
+        if (c.arg.empty()) return post(v[0]);
+        if (auto x = best(c.arg)) return post(*x);
+        return Say(L"No clip matches \"" + Md(c.arg) + L"\". Try `" + pre + L"list " + c.arg + L"`");
+    }
     if (c.name == L"list") {
         std::vector<Clip> m;
         for (auto& x : v) if (c.arg.empty() || BotScore(x.name, c.arg) >= 400) m.push_back(x);   // whole words, not loose letters
-        if (m.empty()) return say(L"No clips match \"" + c.arg + L"\".");
-        return list(m, c.arg.empty() ? L"**Your newest clips**" : L"**Clips matching \"" + Md(c.arg) + L"\"**");
+        if (m.empty()) return Say(L"No clips match \"" + Md(c.arg) + L"\".");
+        return list(m, c.arg.empty() ? L"Your newest clips" : L"Clips matching \"" + Md(c.arg) + L"\"");
     }
     if (c.name == L"fav") {
         std::vector<Clip> m;
         for (auto& x : v) if (x.fav) m.push_back(x);
-        if (m.empty()) return say(L"No favorites yet. Star a clip in tone deaf to add it.");
-        return list(m, L"**Your favorites**");
+        if (m.empty()) return Say(L"No favorites yet. Star a clip in tone deaf to add it.");
+        return list(m, L"Your favorites");
     }
-    if (c.name == L"game" || c.name == L"random") {
+    if (c.name == L"game") {
         std::vector<Clip> m;
         int ts = 0;
         for (auto& x : v) ts = std::max(ts, BotScore(x.game, c.arg));
         for (auto& x : v) if (c.arg.empty() || (ts > 0 && BotScore(x.game, c.arg) == ts)) m.push_back(x);
-        if (m.empty()) return say(L"No clips from a game called \"" + c.arg + L"\".");
-        if (c.name == L"game") return post(m[0]);
-        static std::mt19937 rng(std::random_device{}());
-        return post(m[std::uniform_int_distribution<size_t>(0, m.size() - 1)(rng)]);
+        if (m.empty()) return Say(L"No clips from a game called \"" + Md(c.arg) + L"\".");
+        return post(m[0]);
     }
-    if (c.name == L"info") {
-        const Clip* x = c.arg.empty() ? &v[0] : best(c.arg);
-        if (!x) return say(L"No clip matches \"" + c.arg + L"\".");
-        wchar_t mb[32]; swprintf(mb, 32, L"%.1f MB", x->size / 1e6);
-        return say(L"**" + Md(x->name) + L"**\n" + (x->game.empty() ? L"" : L"Game: " + Md(x->game) + L"\n") + (x->dur > 0 ? L"Length: " + Dur(x->dur) + L"\n" : L"") +
-                   L"Size: " + mb + L"\nSaved: " + When(x->mtime) + (x->fav ? L"\nFavorite" : L""));
-    }
-    return say(L"Unknown command. Try `" + pre + L"help`");
+    return Say(L"Unknown command. Try `" + pre + L"cmds`");
 }
 
 bool ReadInteraction(const J& d, std::string* user, BotCmd* c) {
     *user = d["member"]["user"]["id"].s;
     if (user->empty()) *user = d["user"]["id"].s;
     c->name = W(d["data"]["name"].s); c->arg.clear();
-    for (auto& o : d["data"]["options"].a) c->arg = Trim(W(o["value"].s));   // every command has at most one option
+    bool prof = false;
+    for (auto& o : d["data"]["options"].a) { if (o["value"].t == J::Bool) prof = o["value"].b; else c->arg = Trim(W(o["value"].s)); }   // one text option (/val: plus a profile switch)
+    if (prof) c->arg = L"profile " + c->arg;
     return !user->empty() && !c->name.empty();
 }
 
@@ -386,49 +609,60 @@ std::string Choices(const J& d) {   // autocomplete: clips (or games) as the use
     return o + "]";
 }
 
+bool Slow(const BotCmd& c) { return c.name == L"val" || c.name == L"roblox" || c.name == L"music"; }   // asks other sites: can take a few seconds
+
 void OnInteraction(std::shared_ptr<Bot> b, J d) {
     std::string cb = "/interactions/" + d["id"].s + "/" + d["token"].s + "/callback", user;
     BotCmd c;
     if (!ReadInteraction(d, &user, &c)) return;
     int type = (int)d["type"].n;
-    bool ok = b->Allowed(user);
+    bool ok = b->Allowed(user), slow = Slow(c);
     if (type == 4) { b->Rest("POST", cb, "{\"type\":8,\"data\":{\"choices\":" + (ok ? Choices(d) : std::string("[]")) + "}}"); return; }
     if (type != 2) return;
     if (!ok) {
-        b->Rest("POST", cb, "{\"type\":4,\"data\":{\"content\":" + Jw(L"This bot posts the clips on its owner's PC, so only they can use it. Install tone deaf to share your own clips.") + ",\"flags\":64}}");
+        b->Rest("POST", cb, "{\"type\":4,\"data\":" + Msg(Say(L"This bot posts the clips on its owner's PC, so only they can use it. Install tone deaf to share your own clips.").e) + ",\"flags\":64}}");
         return;
     }
+    if (slow) b->Rest("POST", cb, "{\"type\":5}");   // Discord wants an answer within 3 s: "thinking...", then the card
     Reply r = Do(*b, user, c, true);
-    std::string msg = "{\"content\":" + Jw(r.text) + ",\"allowed_mentions\":{\"parse\":[]}";
-    if (r.clip.path.empty()) { b->Rest("POST", cb, "{\"type\":4,\"data\":" + msg + (r.priv ? ",\"flags\":64}}" : "}}")); return; }
-    b->Rest("POST", cb, "{\"type\":5}");   // "tao is thinking..." while the clip uploads (Discord waits up to 15 minutes)
-    std::string edit = "/webhooks/" + b->app + "/" + d["token"].s + "/messages/@original";
+    std::string msg = Msg(r.e), edit = "/webhooks/" + b->app + "/" + d["token"].s + "/messages/@original";
+    if (r.clip.path.empty()) {
+        if (slow) b->Rest("PATCH", edit, msg + "}");
+        else b->Rest("POST", cb, "{\"type\":4,\"data\":" + msg + (r.priv ? ",\"flags\":64}}" : "}}"));
+        return;
+    }
+    if (!slow) b->Rest("POST", cb, "{\"type\":5}");   // "thinking..." while the clip uploads (Discord waits up to 15 minutes)
     std::wstring err;
-    if (!b->Upload("PATCH", edit, msg, r.clip, &err)) b->Rest("PATCH", edit, "{\"content\":" + Jw(L"Couldn't post " + r.clip.name + L": " + err) + "}");
+    if (!b->Upload("PATCH", edit, msg, r.clip, &err)) b->Rest("PATCH", edit, Oops(L"Couldn't post " + Md(r.clip.name) + L": " + err));
+    if (r.temp) DeleteFileW(r.clip.path.c_str());
 }
 
 void OnMessage(std::shared_ptr<Bot> b, std::string channel, std::string id, std::string user, BotCmd c) {
     if (!b->Allowed(user)) return;   // someone else's ",p": stay quiet
-    Reply r = Do(*b, user, c, false);
-    std::string msg = "{\"content\":" + Jw(r.text) + ",\"allowed_mentions\":{\"parse\":[]},\"message_reference\":{\"message_id\":\"" + id + "\",\"fail_if_not_exists\":false}";
     std::string path = "/channels/" + channel + "/messages";
+    b->Rest("POST", "/channels/" + channel + "/typing", "");   // "typing..." while it looks things up or uploads
+    Reply r = Do(*b, user, c, false);
+    std::string msg = Msg(r.e) + ",\"message_reference\":{\"message_id\":\"" + id + "\",\"fail_if_not_exists\":false}";
     if (r.clip.path.empty()) { b->Rest("POST", path, msg + "}"); return; }
-    b->Rest("POST", "/channels/" + channel + "/typing", "");
     std::wstring err;
-    if (!b->Upload("POST", path, msg, r.clip, &err)) b->Rest("POST", path, "{\"content\":" + Jw(L"Couldn't post " + r.clip.name + L": " + err) + "}");
+    if (!b->Upload("POST", path, msg, r.clip, &err)) b->Rest("POST", path, Oops(L"Couldn't post " + Md(r.clip.name) + L": " + err));
+    if (r.temp) DeleteFileW(r.clip.path.c_str());
 }
 
 std::string Commands() {   // the / commands: in servers, the bot's DMs and group chats; for server and user installs
-    auto opt = [](const char* n, const char* d, bool req) { return std::string("{\"type\":3,\"name\":\"") + n + "\",\"description\":\"" + d + "\",\"required\":" + (req ? "true" : "false") + ",\"autocomplete\":true}"; };
+    auto opt = [](const char* n, const char* d, bool req, bool ac = true) {
+        return std::string("{\"type\":3,\"name\":\"") + n + "\",\"description\":\"" + d + "\",\"required\":" + (req ? "true" : "false") + ",\"autocomplete\":" + (ac ? "true" : "false") + "}";
+    };
     auto cmd = [](const char* n, const char* d, const std::string& o) { return std::string("{\"type\":1,\"name\":\"") + n + "\",\"description\":\"" + d + "\",\"integration_types\":[0,1],\"contexts\":[0,1,2],\"options\":[" + o + "]}"; };
     return "[" + cmd("p", "Post one of my clips", opt("clip", "Clip name, or a number from /list", false)) + "," +
-           cmd("last", "Post my newest clip", "") + "," +
-           cmd("list", "Find my clips", std::string("{\"type\":3,\"name\":\"words\",\"description\":\"Words in the clip name\",\"required\":false}")) + "," +
+           cmd("list", "Find my clips", opt("words", "Words in the clip name", false, false)) + "," +
            cmd("game", "Post my newest clip from a game", opt("game", "Game", true)) + "," +
-           cmd("random", "Post a random clip of mine", opt("game", "Only from this game", false)) + "," +
            cmd("fav", "List my favorite clips", "") + "," +
-           cmd("info", "Length, size and date of a clip", opt("clip", "Clip name", true)) + "," +
-           cmd("help", "What the tao clip bot can do", "") + "]";
+           cmd("val", "Valorant match history, or a profile", opt("player", "Riot ID with its tag, like name#1234", true, false) +
+               ",{\"type\":5,\"name\":\"profile\",\"description\":\"Show rank, win rate and KDA instead\",\"required\":false}") + "," +
+           cmd("roblox", "A Roblox avatar and profile link", opt("username", "Roblox username", true, false)) + "," +
+           cmd("music", "Find a song with a preview (none: a random one)", opt("song", "Song name", false, false)) + "," +
+           cmd("cmds", "What the bot can do", "") + "]";
 }
 
 void OnReady(std::shared_ptr<Bot> b) {   // who owns the bot (always allowed), and the / commands
@@ -541,7 +775,8 @@ Ctl& C() { static Ctl* c = new Ctl; return *c; }   // never destroyed: bot threa
 }  // namespace
 
 // ---------------------------------------------------------------- public
-void BotUpdate(bool on, const std::wstring& blob) {
+void BotUpdate(bool on, const std::wstring& blob, const std::wstring& val_blob) {
+    { std::lock_guard<std::mutex> l(g_sm); g_valkey = val_blob; }   // ,val reads it when it runs: no restart
     Ctl& c = C();
     std::lock_guard<std::mutex> l(c.m);
     if (on == c.on && blob == c.blob) return;
@@ -609,6 +844,19 @@ bool BotReadInteraction(const std::string& json, std::wstring* user, BotCmd* c) 
     *user = W(u);
     return ok;
 }
+
+bool BotValId(const std::wstring& arg, std::wstring* name, std::wstring* tag, bool* profile) {   // [profile] "name#tag" (quotes optional)
+    std::wstring t;
+    for (wchar_t ch : arg) if (ch != L'"' && ch != L'\u201c' && ch != L'\u201d') t += ch;
+    t = Trim(t);
+    *profile = Low(t.substr(0, 8)) == L"profile ";
+    if (*profile) t = Trim(t.substr(8));
+    size_t h = t.rfind(L'#');
+    if (h == std::wstring::npos) return false;
+    *name = Trim(t.substr(0, h)); *tag = Trim(t.substr(h + 1));
+    return !name->empty() && !tag->empty();
+}
+std::wstring BotValLine(const std::string& match_json, const std::string& puuid) { ValStats st; return ValLine(ParseJson(match_json, true), puuid, st); }
 
 // TAO.exe --shrink <in> <out> <bytes>: a copy that fits, same as the editor's "Under 20 MB" (retries once if it overshoots).
 int ShrinkClip(const std::wstring& in, const std::wstring& out, double limit) {

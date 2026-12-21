@@ -130,11 +130,11 @@ void Worker() {
 
 std::string DiscordActivityJson(const DiscordState& s) {
     if (!s.on) return "null";
-    std::string a = "{\"details\":\"tao\"";   // like the user's card: "tao" under the app's name, the timer, the get button
+    std::string a = "{\"details\":\"xoxo\"";   // like the user's card: "xoxo" under the app's name, the timer, the button
     if (s.since > 0) a += ",\"timestamps\":{\"start\":" + std::to_string(s.since * 1000) + "}";   // milliseconds
     a += ",\"assets\":{\"large_image\":\"tao\",\"large_text\":\"tao: clip your games\"}";
     if (s.url.rfind(L"https://", 0) == 0 && s.url.size() < 500 && s.url.find_first_of(L" \"") == std::wstring::npos)
-        a += ",\"buttons\":[{\"label\":\"get\",\"url\":" + Json(s.url) + "}]";
+        a += ",\"buttons\":[{\"label\":\"use tone deaf\",\"url\":" + Json(s.url) + "}]";
     return a + "}";
 }
 
