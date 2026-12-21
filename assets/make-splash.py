@@ -1,8 +1,9 @@
 # Packs an ASCII animation exported as HTML (const C,R,P=[palette],G=[frames of glyphs],K=[frames of colour indices])
-# into assets/splash.bin for the startup screen. Only the growing part is kept: from the emptiest frame (the bouquet
-# starting from nothing) to the last one. LZMS-compressed with Windows' own Compression API (cabinet.dll), which the
-# app also uses to unpack it, so nothing extra ships.
-#   python assets/make-splash.py "C:\path\to\Desktop 1 ascii.html"
+# into assets/splash-<name>.bin for the startup screen, keeping frames first..last every `step`th (first = auto: the
+# emptiest frame). LZMS-compressed with Windows' own Compression API (cabinet.dll), which the app also unpacks with.
+#   python assets/make-splash.py "Desktop 1 ascii.html" flowers auto 179 1
+#   python assets/make-splash.py "Desktop 2 ascii.html" koi 0 168 2
+#   python assets/make-splash.py "Desktop 3 ascii.html" eye 40 130 1
 # splash.bin (unpacked): "TDA1", u16 cols, rows, frames, colours; colours x RGB; 16 glyphs (index -> char, 0 = space);
 # then per frame: cols*rows glyph indices, then cols*rows colour indices.
 import ctypes, json, re, struct, sys
@@ -13,14 +14,16 @@ def arr(name):
 C, R = (int(re.search(r'\b' + n + r'=(\d+)', s).group(1)) for n in ('C', 'R'))
 P, G, K = arr('P'), arr('G'), arr('K')
 nz = [sum(ch != ' ' for ch in g) for g in G]
-first = min(range(len(G)), key=lambda i: nz[i])
+first = min(range(len(G)), key=lambda i: nz[i]) if sys.argv[3] == 'auto' else int(sys.argv[3])
+last, step = int(sys.argv[4]), int(sys.argv[5])
+frames = list(range(first, last + 1, step))
 glyphs = ' ' + ''.join(sorted(set(''.join(G)) - {' '}))
 assert len(glyphs) <= 16 and len(P) <= 256
 gi = {c: i for i, c in enumerate(glyphs)}
-raw = bytearray(b'TDA1' + struct.pack('<4H', C, R, len(G) - first, len(P)))
+raw = bytearray(b'TDA1' + struct.pack('<4H', C, R, len(frames), len(P)))
 for p in P: raw += bytes.fromhex(p[1:])
 raw += glyphs.ljust(16).encode('ascii')
-for f in range(first, len(G)):
+for f in frames:
     raw += bytes(gi[c] for c in G[f])
     raw += bytes(0 if G[f][i] == ' ' else ord(K[f][i]) - 48 for i in range(C * R))
 cab = ctypes.WinDLL('cabinet')
@@ -33,6 +36,6 @@ cab.Compress(h, bytes(raw), len(raw), None, 0, ctypes.byref(n))   # asks for the
 buf = ctypes.create_string_buffer(n.value)
 assert cab.Compress(h, bytes(raw), len(raw), buf, n.value, ctypes.byref(n))
 cab.CloseCompressor(h)
-out = Path(__file__).parent / 'splash.bin'
+out = Path(__file__).parent / f'splash-{sys.argv[2]}.bin'
 out.write_bytes(buf.raw[:n.value])
-print(f'frames {first}..{len(G) - 1} ({len(G) - first}), {C}x{R}, {len(P)} colours: {len(raw)} -> {n.value} bytes -> {out}')
+print(f'frames {first}..{last} step {step} ({len(frames)}), {C}x{R}, {len(P)} colours: {len(raw)} -> {n.value} bytes -> {out}')

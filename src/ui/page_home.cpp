@@ -51,6 +51,8 @@ void Home(Ctx& c) {
                      : L"tone deaf isn't recording. Turn on instant replay or start a recording.";
 
     // ---- hero: kicker, one big word, the sentence, actions | the sound ----
+    bool sound = Widget(a.s, L"sound");
+    if (Widget(a.s, L"hero")) {   // Appearance > Home can remove it
     const float hh = 214;
     Rect hero{x, y, w, hh};
     ID2D1Bitmap* banner = a.s.home_banner.empty() ? nullptr : ImageFile(u, a.s.home_banner);
@@ -58,7 +60,7 @@ void Home(Ctx& c) {
         u.Image(hero, banner, 1, true, 14);
         u.Gradient(hero, Alpha(u.th.bg, 0.94f), Alpha(u.th.bg, 0.2f), 14);
     }
-    float tx = x + (banner ? 26 : 0), ty = y + (banner ? 20 : 4), lw = w * 0.56f;
+    float tx = x + (banner ? 26 : 0), ty = y + (banner ? 20 : 4), lw = sound ? w * 0.56f : w * 0.8f;
     std::wstring kick = a.replay_paused ? L"PAUSED" : rec ? (a.rec.Paused() ? L"RECORDING  /  ON HOLD" : L"RECORDING") : live ? L"INSTANT REPLAY  /  LIVE" : L"IDLE";
     Color kc = a.replay_paused || (rec && a.rec.Paused()) ? u.th.warn : rec ? u.th.danger : live ? u.th.ok : u.th.faint;
     u.Circle(tx + 4, ty + 9, 3.5f, kc);
@@ -66,7 +68,7 @@ void Home(Ctx& c) {
     std::wstring head = a.replay_paused ? L"Paused." : rec ? (a.rec.Paused() ? L"On hold." : L"Rolling " + FormatDuration(a.rec.Seconds())) : live ? L"Listening." : L"Asleep.";
     float k = u.th.motion ? std::clamp((NowMs() - PageEnteredMs()) / 650.f, 0.f, 1.f) : 1.f;
     if (k < 1) u.RequestFrame(33);
-    u.Text({tx - 3, ty + 20, lw, 78}, Ui::Scramble(head, k, 5), kDisplay, u.th.text);
+    TitleText(u, {tx - 3, ty + 20, lw, 78}, Ui::Scramble(head, k, 5), kDisplay, u.th.text, Ui::Id(L"home-head"));
     u.Text({tx, ty + 100, lw - 24, 44}, sub, kBody, u.th.sub, kLeft, false, true);
     float by = y + hh - 46 - (banner ? 18 : 0), bx = tx;
     if (!rec) {
@@ -80,11 +82,14 @@ void Home(Ctx& c) {
         bx += 128;
     }
     if (u.Button(Ui::Id(L"home-open"), {bx, by, 136, 38}, L"Open clips", icon::Forward)) Go(kClips);
+    if (sound) {
     Rect sf{x + w * 0.6f, y + 30, w * 0.4f - (banner ? 26 : 0), hh - 62};
     u.Text({sf.x, sf.y - 26, sf.w, 16}, L"SOUND", kLabel, u.th.faint);
     u.Text({sf.x, sf.y - 26, sf.w, 16}, a.engine_on ? L"DESKTOP + MIC" : L"RECORDER OFF", kLabel, u.th.faint, kRight);
     SoundField(u, a, sf);
+    }
     y += hh + 22;
+    }
 
     if (!a.engine_error.empty()) {
         Rect b{x, y, w, 52};

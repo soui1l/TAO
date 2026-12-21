@@ -35,6 +35,7 @@ bool g_quick = false;   // the recorder panel under the status pill is open
 std::vector<Rect> g_top_controls;   // clickable things in the top strip (the rest of it drags the window)
 int64_t g_opened_ms = 0;            // when the window opened (startup screen)
 int64_t g_page_t0 = 0;              // when the current page came on screen (page transition, title decode)
+int g_shown_theme = -1;             // the ASCII theme on screen (a change replays the splash, swaps icons)
 bool g_active = true;               // this window's app is in front: ambient animation runs only then
 int64_t g_blink_ms = 0;             // the sidebar eye's last blink
 const float kTopH = 48;
@@ -187,7 +188,15 @@ ID2D1Bitmap* BackgroundPicture(Ui& u, const std::wstring& path) {
     if (path != g_bgpic_path) { g_bgpic_path = path; g_bgpic = u.LoadBitmap(path, 1920); }
     return g_bgpic.Get();
 }
-ID2D1Bitmap* Logo(Ui& u) { if (!g_logo) g_logo = u.LoadBitmapRes(3); return g_logo.Get(); }
+ID2D1Bitmap* Logo(Ui& u) { int t = TheApp().s.ui_theme; if (!g_logo) g_logo = u.LoadBitmapRes(t < 3 ? 21 + t : 3); return g_logo.Get(); }
+// Window + taskbar icon of the ASCII theme (the exe keeps its own).
+void ApplyWindowIcon(int theme) {
+    if (!g_wnd) return;
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    LPCWSTR id = MAKEINTRESOURCEW(ThemeIconRes(theme));
+    SendMessageW(g_wnd, WM_SETICON, ICON_BIG, (LPARAM)LoadImageW(inst, id, IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED));
+    SendMessageW(g_wnd, WM_SETICON, ICON_SMALL, (LPARAM)LoadImageW(inst, id, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
+}
 
 // Icon rail with a hairline edge; an accent bar slides to the open page. With "open on hover" it widens over the page
 // and shows the numbered page names. The eye at the top blinks now and then.
@@ -233,8 +242,8 @@ void DrawSidebar(Ui& u, App& a, float w) {
         if (on) bar = y;
         if (!on && t > 0) u.Fill({ix, y, label > 0 ? w - 2 * ix : 44, 44}, Alpha(u.th.hover, t), 10);
         float nudge = on ? 0 : 2 * t;
-        Color ic = on ? u.th.text : Mix(u.th.faint, u.th.text, t * 0.8f);
-        ID2D1Bitmap* img = n.p == page::kGames ? page::ExeIcon(u, game_path) : n.p == page::kClips && has_newest && !newest.shot ? page::Thumb(u, newest.path) : nullptr;
+        Color ic = on ? (a.s.ui_theme < 3 ? u.th.accent : u.th.text) : Mix(u.th.faint, u.th.text, t * 0.8f);
+        ID2D1Bitmap* img = a.s.ui_theme < 3 ? nullptr : n.p == page::kGames ? page::ExeIcon(u, game_path) : n.p == page::kClips && has_newest && !newest.shot ? page::Thumb(u, newest.path) : nullptr;
         if (img) u.Image({ix + 8 + nudge, y + 8, 28, 28}, img, on || hv ? 1.f : 0.6f, true, n.p == page::kClips ? 6 : 5);
         else u.Icon({ix + nudge, y, 44, 44}, n.glyph, ic);
         if (label > 0) {
@@ -366,7 +375,8 @@ float Hash01(uint32_t h) { h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x
 struct SplashAnim { int cols = 0, rows = 0, frames = 0; std::vector<D2D1_COLOR_F> pal; wchar_t glyph[16]{}; std::vector<uint8_t> raw; const uint8_t* data = nullptr; } g_anim;
 bool LoadSplash() {
     if (g_anim.data) return true;
-    HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(7), (LPCWSTR)RT_RCDATA);
+    int theme = TheApp().s.ui_theme;
+    HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(7 + (theme < 3 ? theme : 0)), (LPCWSTR)RT_RCDATA);   // flowers, koi, eye
     const BYTE* src = r ? (const BYTE*)LockResource(LoadResource(nullptr, r)) : nullptr;
     DECOMPRESSOR_HANDLE h = nullptr;
     if (!src || !CreateDecompressor(COMPRESS_ALGORITHM_LZMS, nullptr, &h)) return false;
@@ -448,7 +458,8 @@ void DrawSplash(Ui& u) {
     }
     if (t > 0.4f) {
         float wk = std::clamp((t - 0.4f) / 0.9f, 0.f, 1.f), wy = bottom + 6;
-        u.Text({0, wy, W, 76}, Ui::Scramble(L"tone deaf", wk, 11), kDisplay, Alpha(u.th.text, 1 - out), kCenter);
+        float ww = u.TextWidth(L"tone deaf", kDisplay);
+        page::TitleText(u, {W / 2 - ww / 2, wy, ww + 80, 76}, Ui::Scramble(L"tone deaf", wk, 11), kDisplay, Alpha(u.th.text, 1 - out), Ui::Id(L"splash-word"), g_opened_ms + 400);
         u.Text({0, wy + 76, W, 18}, L"INSTANT REPLAY", kLabel, Alpha(u.th.sub, wk * (1 - out)), kCenter);
         u.Fill({W / 2 - 60, wy + 100, 120 * std::min(1.f, ms / (float)(kSplashMs - 450)), 1}, Alpha(u.th.accent, 0.8f * (1 - out)));   // loading hairline
     }
@@ -537,21 +548,25 @@ void Render() {
     Ui& u = g_ui;
     if (!g_wnd) return;
     App& a = TheApp();
-    Theme th = ThemeFor(a.s.ui_tone);   // Appearance: tone, accent, corners, motion
-    th.accent = Hex(ParseHex(a.s.accent, 0x4C7DFF));
-    th.accent2 = Mix(th.accent, Hex(0xFFFFFF), 0.35f);
+    bool custom = a.s.ui_theme >= 3;   // the ASCII themes bring their own colours; Custom: tone + accent + background
+    Theme th = custom ? ThemeFor(a.s.ui_tone) : AsciiTheme(a.s.ui_theme);
+    if (custom) { th.accent = Hex(ParseHex(a.s.accent, 0x4C7DFF)); th.accent2 = Mix(th.accent, Hex(0xFFFFFF), 0.35f); }
     th.round = a.s.ui_round ? 1.f : 0.45f;
     th.motion = a.s.ui_motion;
     u.th = th;
     if (!u.BeginFrame()) return;
     u.SetHeadFont(a.s.ui_font);
+    if (g_shown_theme != a.s.ui_theme) {   // a new ASCII theme: its icons, and the splash plays again with its animation
+        if (g_shown_theme >= 0) { g_opened_ms = NowMs(); FreeSplash(); }
+        g_shown_theme = a.s.ui_theme; g_logo.Reset(); ApplyWindowIcon(g_shown_theme);
+    }
     if (!g_pending) g_draft = a.s;  // follow changes made elsewhere (tray, hotkeys, game detection)
     bool alive = page::Alive(u);
-    ID2D1Bitmap* bgpic = a.s.bg_picture ? BackgroundPicture(u, a.s.bg_image) : nullptr;
+    ID2D1Bitmap* bgpic = custom && a.s.bg_picture ? BackgroundPicture(u, a.s.bg_image) : nullptr;
     if (bgpic) {   // faint and dimmed
         u.Image({0, 0, u.Width(), u.Height()}, bgpic, 0.42f, true);
         u.Fill({0, 0, u.Width(), u.Height()}, Hex(0x000000, 0.25f));
-    } else if (a.s.bg_gradient) u.Gradient({0, 0, u.Width(), u.Height()}, u.th.bg, Mix(u.th.bg, u.th.accent, 0.22f), 0, true);
+    } else if (custom && a.s.bg_gradient) u.Gradient({0, 0, u.Width(), u.Height()}, u.th.bg, Mix(u.th.bg, u.th.accent, 0.22f), 0, true);
     if (a.s.ui_ascii && !bgpic) {   // the drifting ASCII field; it only moves while this window is in front
         u.AsciiField({0, 0, u.Width(), u.Height()}, 0.4f, alive);
         u.Gradient({kSideRail, 0, u.Width() - kSideRail, u.Height()}, Alpha(u.th.bg, 0.95f), Alpha(u.th.bg, 0.1f));   // fades out toward the text side: texture at the edge, never behind words
@@ -695,12 +710,159 @@ Page Current() { return g_page; }
 bool Alive(Ui& u) { return g_active && u.th.motion > 0; }
 int64_t PageEnteredMs() { return g_page_t0; }
 
+// ---- ASCII theme text: page titles, the Home headline and the splash name carry the theme ----
+namespace {
+// A flower as line art (hairline outlines, see-through petals) opening with p 0..1 on a thin stem out of a letter.
+void Bloom(Ui& u, float x, float y, float size, float p, uint32_t seed, float alpha) {
+    ID2D1DeviceContext* dc = u.Dc();
+    ComPtr<ID2D1Factory> fac; dc->GetFactory(&fac);
+    float lean = ((int)(seed % 7) - 3) * 0.12f, sp = std::clamp(p * 2, 0.f, 1.f), bp = std::clamp(p * 1.6f - 0.6f, 0.f, 1.f);
+    float hx = x + lean * size * 1.6f, hy = y - size * 1.5f;
+    auto L = [](D2D1_POINT_2F a, D2D1_POINT_2F b, float t) { return D2D1_POINT_2F{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t}; };
+    ComPtr<ID2D1PathGeometry> g; ComPtr<ID2D1GeometrySink> sk;
+    if (SUCCEEDED(fac->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&sk))) {   // the stem grows: the curve cut at sp
+        D2D1_POINT_2F a{x, y}, c{x + lean * size * 2.2f, y - size * 0.6f}, b{hx, hy}, q1 = L(a, c, sp), q2 = L(q1, L(c, b, sp), sp);
+        sk->BeginFigure(a, D2D1_FIGURE_BEGIN_HOLLOW); sk->AddQuadraticBezier({q1, q2}); sk->EndFigure(D2D1_FIGURE_END_OPEN); sk->Close();
+        ComPtr<ID2D1SolidColorBrush> br; Color st = u.th.accent2;
+        dc->CreateSolidColorBrush({st.r, st.g, st.b, 0.7f * alpha}, &br);
+        if (br) dc->DrawGeometry(g.Get(), br.Get(), 1.f);
+    }
+    if (bp <= 0) return;
+    ComPtr<ID2D1PathGeometry> pg; ComPtr<ID2D1GeometrySink> ps;   // one petal: a teardrop, rotated around the head
+    if (FAILED(fac->CreatePathGeometry(&pg)) || FAILED(pg->Open(&ps))) return;
+    ps->BeginFigure({0, 0}, D2D1_FIGURE_BEGIN_FILLED);
+    ps->AddBezier({{-0.45f, -0.3f}, {-0.32f, -0.92f}, {0, -1}});
+    ps->AddBezier({{0.32f, -0.92f}, {0.45f, -0.3f}, {0, 0}});
+    ps->EndFigure(D2D1_FIGURE_END_CLOSED); ps->Close();
+    Color pc = seed % 3 ? u.th.accent : u.th.text;   // most in the accent, some in the paper colour
+    ComPtr<ID2D1SolidColorBrush> line, fill;
+    dc->CreateSolidColorBrush({pc.r, pc.g, pc.b, 0.9f * alpha}, &line);
+    dc->CreateSolidColorBrush({pc.r, pc.g, pc.b, 0.16f * alpha}, &fill);
+    if (!line || !fill) return;
+    D2D1_MATRIX_3X2_F old; dc->GetTransform(&old);
+    int n = 5 + seed % 2;
+    float rot = (float)(seed % 60), s = size * (0.25f + 0.75f * bp);
+    for (int i = 0; i < n; i++) {
+        float k = s * (0.82f + 0.18f * ((seed >> i) & 1));
+        dc->SetTransform(D2D1::Matrix3x2F::Scale(k * 0.8f, k) * D2D1::Matrix3x2F::Rotation(rot + i * 360.f / n) * D2D1::Matrix3x2F::Translation(hx, hy) * old);
+        dc->FillGeometry(pg.Get(), fill.Get());
+        dc->DrawGeometry(pg.Get(), line.Get(), 1.f / k);
+    }
+    dc->SetTransform(old);
+    u.Circle(hx, hy, 1.3f * bp, Alpha(u.th.accent2, alpha));
+}
+// A koi from the side: teardrop body, forked tail, colour patches; heading `ang` radians, `len` px long.
+void Koi(Ui& u, float x, float y, float ang, float len, float alpha) {
+    ID2D1DeviceContext* dc = u.Dc();
+    ComPtr<ID2D1Factory> fac; dc->GetFactory(&fac);
+    ComPtr<ID2D1PathGeometry> g; ComPtr<ID2D1GeometrySink> sk;
+    if (FAILED(fac->CreatePathGeometry(&g)) || FAILED(g->Open(&sk))) return;
+    sk->BeginFigure({1, 0}, D2D1_FIGURE_BEGIN_FILLED);
+    sk->AddBezier({{0.85f, -0.32f}, {0.1f, -0.36f}, {-0.55f, -0.08f}});
+    sk->AddLine({-1, -0.34f}); sk->AddLine({-0.82f, 0}); sk->AddLine({-1, 0.34f}); sk->AddLine({-0.55f, 0.08f});
+    sk->AddBezier({{0.1f, 0.36f}, {0.85f, 0.32f}, {1, 0}});
+    sk->EndFigure(D2D1_FIGURE_END_CLOSED); sk->Close();
+    ComPtr<ID2D1SolidColorBrush> body, patch;
+    Color b = u.th.accent2, pa = u.th.accent;
+    dc->CreateSolidColorBrush({b.r, b.g, b.b, alpha}, &body); dc->CreateSolidColorBrush({pa.r, pa.g, pa.b, alpha}, &patch);
+    if (!body || !patch) return;
+    D2D1_MATRIX_3X2_F old; dc->GetTransform(&old);
+    dc->SetTransform(D2D1::Matrix3x2F::Scale(len / 2, len / 2) * D2D1::Matrix3x2F::Rotation(ang * 57.2958f) * D2D1::Matrix3x2F::Translation(x, y) * old);
+    dc->FillGeometry(g.Get(), body.Get());
+    dc->FillEllipse({{0.25f, -0.05f}, 0.28f, 0.16f}, patch.Get());
+    dc->FillEllipse({{-0.3f, 0.05f}, 0.14f, 0.1f}, patch.Get());
+    dc->SetTransform(old);
+}
+}  // namespace
+
+// Flowers: line-art flowers bloom out of some letters as the title arrives, and again on hover. Koi: hovering the
+// words makes a koi leap out and splash back in, the letters rippling around it. Eye: the title blinks now and then
+// and glitches (also when hovered). Custom, or Motion off: plain text.
+void TitleText(Ui& u, Rect r, const std::wstring& text, Font f, Color c, uint64_t key, int64_t t0) {
+    int theme = TheApp().s.ui_theme;
+    if (theme > 2 || u.th.motion == 0 || text.empty()) { u.Text(r, text, f, c); return; }
+    struct St { int64_t hover0 = 0, jump0 = -100000, blink = 0, glitch = 0; float jx = 0, dir = 1; bool hv = false; };
+    static std::unordered_map<uint64_t, St> states;
+    if (states.size() > 64) states.clear();
+    St& st = states[key];
+    int64_t now = NowMs();
+    if (!t0) t0 = PageEnteredMs();
+    std::vector<float> cx = u.CharX(text, f);
+    float tw = cx.back(), gh = u.TextHeight(L"Ag", f, 1000), yc = r.y + r.h / 2, a = c.a;
+    bool hv = u.Hover({r.x, yc - gh / 2, tw, gh}), enter = hv && !st.hv;
+    st.hv = hv;
+    if (theme == 0) {
+        if (enter) st.hover0 = now;
+        float age = (now - std::max(t0, st.hover0)) / 1000.f;
+        u.Text(r, text, f, c);
+        float size = std::clamp(gh * 0.26f, 5.f, 14.f);
+        for (size_t i = 0, k = 0; i < text.size(); i++) {
+            uint32_t h = (uint32_t)(key >> 8) * 31u + (uint32_t)i * 2654435761u;
+            if (text[i] == L' ' || (h >> 7) % 3) continue;
+            float p = Ease((age - 0.14f * k++) / 0.9f);
+            if (p > 0) Bloom(u, r.x + (cx[i] + cx[i + 1]) / 2, yc - gh * 0.32f, size, p, h >> 3, a);
+        }
+        if (age < 2.5f) u.RequestFrame(33);
+        return;
+    }
+    if (theme == 1) {
+        if (hv && now - st.jump0 > 1600) { st.jump0 = now; st.dir = -st.dir; st.jx = r.x + tw * (st.dir > 0 ? 0.25f : 0.75f); }
+        float q = (now - st.jump0) / 650.f, Lw = std::min(70.f, tw * 0.5f), H = gh * 0.9f, land = st.jx + st.dir * Lw, s = q - 1;
+        if (s > 0 && s < 1) {   // the splash: letters bob around the landing point, rings spread, drops fly
+            for (size_t i = 0; i < text.size(); i++) {
+                float d = (r.x + (cx[i] + cx[i + 1]) / 2 - land) / 26;
+                float dy = -gh * 0.12f * std::exp(-d * d) * std::sin(s * 9 - std::fabs(d) * 1.4f) * (1 - s);
+                u.Text({r.x + cx[i], r.y + dy, cx[i + 1] - cx[i] + 8, r.h}, text.substr(i, 1), f, c);
+            }
+            ComPtr<ID2D1SolidColorBrush> br; Color w = u.th.accent2;
+            u.Dc()->CreateSolidColorBrush({w.r, w.g, w.b, (1 - s) * 0.8f * a}, &br);
+            if (br) {
+                for (int k = 0; k < 2; k++) { float rx = (5 + 30 * s) * (k ? 0.6f : 1.f); u.Dc()->DrawEllipse({{land, yc + gh * 0.28f}, rx, rx * 0.3f}, br.Get(), 1.f); }
+                for (int k = 0; k < 6; k++) u.Dc()->FillEllipse({{land + (k - 2.5f) * 9 * s, yc - ((26 + (k % 3) * 8) * s - 40 * s * s)}, 1.3f, 1.3f}, br.Get());
+            }
+        } else u.Text(r, text, f, c);
+        if (q >= 0 && q < 1)   // in the air, nose along its arc
+            Koi(u, st.jx + st.dir * Lw * q, yc - H * 4 * q * (1 - q), std::atan2(-H * 4 * (1 - 2 * q), st.dir * Lw), std::clamp(gh * 0.55f, 10.f, 26.f), a);
+        if (q < 2) u.RequestFrame(16);
+        return;
+    }
+    if (!st.blink) st.blink = now + 1500 + (int64_t)(key % 2500);
+    if (!st.glitch) st.glitch = now + 3000 + (int64_t)((key >> 5) % 4000);
+    if (enter) st.glitch = now;
+    float b = (now - st.blink) / 240.f, gl = (now - st.glitch) / 280.f;
+    if (b > 1) { st.blink = now + 3800 + (now * 7 + (int64_t)(key % 9973)) % 4200; b = -1; }
+    if (gl > 1) { st.glitch = now + 2600 + (now * 13 + (int64_t)(key % 9973)) % 5200; gl = -1; }
+    float open = b >= 0 ? 1 - std::sin(b * 3.14159f) : 1;
+    Rect band{r.x - 6, yc - gh / 2 * open, tw + 12, gh * open};
+    if (open < 0.999f) u.PushClip(band);
+    if (gl >= 0) {   // colour-split copies, then a few bands sliced off and shifted
+        uint32_t h = (uint32_t)(now / 40) * 2654435761u;
+        u.Text({r.x - 2, r.y, r.w, r.h}, text, f, Alpha(u.th.accent, 0.75f * a));
+        u.Text({r.x + 2, r.y, r.w, r.h}, text, f, Alpha(u.th.accent2, 0.45f * a));
+        u.Text(r, text, f, c);
+        for (int k = 0; k < 3; k++) {
+            float sy = yc - gh / 2 + (float)((h >> (k * 5)) % 100) / 100.f * gh, sh = 2.f + (h >> (k * 3 + 1)) % 6;
+            float dx = (float)((int)((h >> (k * 4)) % 15) - 7);
+            u.PushClip({r.x - 10, sy, tw + 20, sh});
+            u.Fill({r.x - 10, sy, tw + 20, sh}, u.th.bg);
+            u.Text({r.x + dx, r.y, r.w, r.h}, text, f, c);
+            u.PopClip();
+        }
+    } else u.Text(r, text, f, c);
+    if (open < 0.999f) {   // the lids
+        u.PopClip();
+        u.Line(band.x, band.y, band.R(), band.y, Alpha(u.th.accent, 0.8f * a));
+        u.Line(band.x, band.B(), band.R(), band.B(), Alpha(u.th.accent, 0.8f * a));
+    }
+    u.RequestFrame(b >= 0 || gl >= 0 ? 16 : (int)std::max<int64_t>(16, std::min(st.blink, st.glitch) - now));
+}
+
 // Page title: decodes out of random characters as the page comes in, with its number in the accent colour beside it
 // and a short accent rule growing under it.
 void Header(Ui& u, Rect r, const std::wstring& title, const std::wstring& sub) {
     float k = u.th.motion ? std::clamp((NowMs() - g_page_t0) / 450.f, 0.f, 1.f) : 1.f;
     if (k < 1) u.RequestFrame(33);
-    u.Text({r.x, r.y - 6, r.w, 46}, Ui::Scramble(title, k, (uint32_t)g_page), kTitle, u.th.text);
+    TitleText(u, {r.x, r.y - 6, r.w, 46}, Ui::Scramble(title, k, (uint32_t)g_page), kTitle, u.th.text, Ui::Id(title.c_str(), 31));
     wchar_t idx[8]; swprintf(idx, 8, L"/%02d", (int)g_page + 1);
     u.Text({r.x + u.TextWidth(title, kTitle) + 8, r.y - 1, 48, 16}, idx, kLabel, u.th.accent);
     u.Fill({r.x, r.y + 40, 24 * Ease(k), 2}, u.th.accent);
@@ -816,7 +978,7 @@ ID2D1Bitmap* Thumb(Ui& u, const std::wstring& clip) {
 
 
 ID2D1Bitmap* CatPhoto(Ui& u, int res) { auto& b = g_cats[res == 6]; if (!b) b = u.LoadBitmapRes(res); return b.Get(); }
-void DropBitmaps() { g_thumbs.clear(); g_thumb_miss.clear(); g_logo.Reset(); g_cats[0].Reset(); g_cats[1].Reset(); g_bgpic.Reset(); g_bgpic_path.clear(); g_quick = false; FreeSplash(); }
+void DropBitmaps() { g_thumbs.clear(); g_thumb_miss.clear(); g_logo.Reset(); g_cats[0].Reset(); g_cats[1].Reset(); g_bgpic.Reset(); g_bgpic_path.clear(); g_quick = false; FreeSplash(); g_shown_theme = -1; }
 
 bool NeedsRestart(const Settings& o, const Settings& s) {
     return o.fps != s.fps || o.width != s.width || o.height != s.height || o.video_kbps != s.video_kbps || o.keyframe_sec != s.keyframe_sec ||
@@ -974,13 +1136,14 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
         if (p == page::kSettings) page::SettingsTab(0);
     }
     {   // a save-on-Enter box keeps what's typed and saves it on Enter (0.1.19 lost every key, so friends' IDs never saved)
+        page::SettingsOwnerPreview(true);   // the "get" button row is the owner's only
         Settings keep = TheApp().s; g_draft = keep;
         g_page = page::kSettings; page::SettingsTab(9);
         g_ui.FocusEnd(Ui::Id(L"dc-url")); g_ui.chars = L"123"; shoot(L"textbox_typed", 1);   // the "get" button link
         bool waited = g_draft.discord_url == keep.discord_url;   // nothing saved before Enter
         g_ui.keys = {VK_RETURN}; shoot(L"textbox_saved", 1);
         Log("uishots: text box %s", waited && g_draft.discord_url == keep.discord_url + L"123" ? "kept the typing and saved it on Enter" : "FAILED to keep the typing");
-        TheApp().Apply(keep); g_draft = keep; page::SettingsTab(0);
+        TheApp().Apply(keep); g_draft = keep; page::SettingsTab(0); page::SettingsOwnerPreview(false);
     }
     if (TheApp().s.bot_token.empty()) {   // the clip bot section stays hidden until 5 quick clicks on the Discord title
         g_page = page::kSettings; page::SettingsTab(9);
@@ -1001,6 +1164,12 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
         TheApp().s.input = saved; page::SettingsTab(0);
     }
     g_page = page::kHome; g_opened_ms = NowMs() - 2900; shoot(L"splash", 2); g_opened_ms = 0;   // the startup screen, bouquet in bloom and the name decoded
+    for (int t = 1; t <= 2; t++) {   // the koi and eye themes: their splash and Home
+        int was = TheApp().s.ui_theme; TheApp().s.ui_theme = t; g_shown_theme = t; g_logo.Reset(); FreeSplash();
+        g_opened_ms = NowMs() - 2900; shoot(L"splash_theme" + std::to_wstring(t), 2); g_opened_ms = 0;
+        shoot(L"home_theme" + std::to_wstring(t), 6);
+        TheApp().s.ui_theme = was; g_shown_theme = was; g_logo.Reset(); FreeSplash();
+    }
     g_quick = true; shoot(L"quick_panel", 8); g_quick = false;   // the recorder panel under the status pill
     {   // cat variants (previews for the user to pick from)
         Settings& st = TheApp().s; int ts = st.top_style, hc = st.home_cat;

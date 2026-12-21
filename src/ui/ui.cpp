@@ -25,6 +25,22 @@ Theme ThemeFor(int tone) {
     return t;
 }
 
+// The ASCII themes take their colours from their animations.
+Theme AsciiTheme(int which) {
+    Theme t;
+    if (which == 0) {   // flowers: warm black, cream paper, lily pink-red, leaf green
+        t.bg = t.side = Hex(0x0B0908); t.card = Hex(0x15110F); t.card2 = Hex(0x1C1714); t.hover = Hex(0x262019); t.line = Hex(0x2F2822);
+        t.text = Hex(0xF3E9DA); t.sub = Hex(0xA99A88); t.faint = Hex(0x75695C); t.accent = Hex(0xE33567); t.accent2 = Hex(0x8ECD5A);
+    } else if (which == 1) {   // koi: deep water, silver-white, koi blue
+        t.bg = t.side = Hex(0x05070D); t.card = Hex(0x0B1020); t.card2 = Hex(0x10172C); t.hover = Hex(0x18213D); t.line = Hex(0x1F2947);
+        t.text = Hex(0xDCE3EE); t.sub = Hex(0x8E98AB); t.faint = Hex(0x5A657D); t.accent = Hex(0x3563FF); t.accent2 = Hex(0xBBC6D5);
+    } else {   // eye: black-brown, bone, blood red
+        t.bg = t.side = Hex(0x0A0706); t.card = Hex(0x140E0C); t.card2 = Hex(0x1B1311); t.hover = Hex(0x251A17); t.line = Hex(0x33241F);
+        t.text = Hex(0xEFE6D2); t.sub = Hex(0xA8987F); t.faint = Hex(0x73655A); t.accent = Hex(0xC2402F); t.accent2 = Hex(0xC5B895);
+    }
+    return t;
+}
+
 // Text on an accent fill: dark on light accents (lime, bone), white otherwise.
 static Color OnColor(Color c) { return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b > 0.6f ? Hex(0x0A0B0D) : Hex(0xFFFFFF); }
 
@@ -312,6 +328,13 @@ float Ui::TextHeight(const std::wstring& s, Font f, float width) {
     IDWriteTextLayout* l = Layout(s.empty() ? L" " : s, f, width, 10000, kLeft, true);
     DWRITE_TEXT_METRICS m{}; if (l) l->GetMetrics(&m);
     return m.height;
+}
+
+std::vector<float> Ui::CharX(const std::wstring& s, Font f) {
+    std::vector<float> x(s.size() + 1, 0);
+    IDWriteTextLayout* l = s.empty() ? nullptr : Layout(s, f, 10000, 100, kLeft, false);
+    for (size_t i = 0; l && i <= s.size(); i++) { FLOAT px, py; DWRITE_HIT_TEST_METRICS m; if (SUCCEEDED(l->HitTestTextPosition((UINT32)i, FALSE, &px, &py, &m))) x[i] = px; }
+    return x;
 }
 
 std::wstring Ui::Scramble(const std::wstring& s, float k, uint32_t seed) {

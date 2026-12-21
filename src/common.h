@@ -128,6 +128,9 @@ bool BotParse(const std::wstring& text, BotCmd* out);       // ",p clutch" -> {p
 int BotScore(const std::wstring& name, const std::wstring& query);   // 0 = no match, higher = better
 bool BotReadInteraction(const std::string& json, std::wstring* user, BotCmd* c);   // a / command's user and command
 
+inline const wchar_t* kGetUrl = L"https://github.com/soui1l/tone-deaf";   // the Discord "get" button for everyone but the owner
+inline int ThemeIconRes(int theme) { return theme >= 0 && theme < 3 ? 11 + theme : 1; }   // icon resource for an ASCII theme (1 = the app icon)
+
 struct Settings {
     // video
     bool replay = true;                 // instant replay buffer on
@@ -159,6 +162,7 @@ struct Settings {
     std::wstring accent = L"4C7DFF", hidden_nav;
     int ui_tone = 0, ui_font = 0, ui_round = 0, ui_motion = 2;   // tone: 0 ink, 1 graphite, 2 midnight; heading font: 0 condensed, 1 grotesk, 2 mono; corners: 0 sharp, 1 soft; motion: 0 off, 1 calm, 2 full
     bool ui_ascii = true, ui_splash = true;   // the ASCII field behind the pages; the startup animation
+    int ui_theme = 0;                   // ASCII theme: 0 flowers, 1 koi, 2 eye, 3 custom (your accent, tone and background)
     int ui_rev = 0;                     // 2 = settings already moved to the tone deaf look (0.2 UI)
     int library_layout = 0;             // 0 grid, 1 list
     bool sidebar_hover = false;         // the icon sidebar slides open with page names when the mouse is over it
@@ -176,7 +180,7 @@ struct Settings {
     InputStyle input;                   // keyboard + mouse in clips
     // Discord: "TAO" on the user's Discord profile (only via the Discord app on this PC); optional download button
     bool discord_rpc = true, discord_game = true;
-    std::wstring discord_url = L"https://github.com/soui1l/TAO";   // the "get" button
+    std::wstring discord_url = kGetUrl;   // the "get" button
     bool bot = false;                   // clip bot (Settings > Discord)
     std::wstring bot_token;             // DPAPI-encrypted ("dpapi:...")
     // hotkeys: action key -> combo ("" = off)

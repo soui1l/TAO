@@ -356,20 +356,25 @@ void Audio(Ctx& c) {
 
 // =============================================================== Settings
 
+// Tabs group the settings sections (section numbers stay what SettingsTab callers use): General also holds
+// Privacy, Backup and About.
+static const struct { const wchar_t* name; int secs[4]; } kTabs[] = {
+    {L"Recording", {0, -1, -1, -1}}, {L"Audio", {1, -1, -1, -1}}, {L"Hotkeys", {3, -1, -1, -1}}, {L"Clips & storage", {4, -1, -1, -1}},
+    {L"Overlay", {5, -1, -1, -1}}, {L"Appearance", {7, -1, -1, -1}}, {L"Discord", {9, -1, -1, -1}}, {L"General", {2, 6, 8, 10}}};
+constexpr int kTabCount = sizeof kTabs / sizeof *kTabs;
 static int g_tab = 0;
-void SettingsTab(int t) { g_tab = t; }
+static bool Show(int sec) { for (int s : kTabs[g_tab].secs) if (s == sec) return true; return false; }
+void SettingsTab(int sec) { for (int t = 0; t < kTabCount; t++) for (int s : kTabs[t].secs) if (s == sec) g_tab = t; }
+static bool g_owner_preview = false;
+void SettingsOwnerPreview(bool on) { g_owner_preview = on; }
 
 // One tab per group: only the open tab's settings are on screen.
 void SettingsPage(Ctx& pc) {
     Ui& u = pc.u; App& a = pc.a; Settings& d = pc.d;
-    static const struct { const wchar_t* name; wchar_t glyph; } kTabs[kSettingsTabs] = {
-        {L"Recording", icon::Record}, {L"Audio", icon::Audio}, {L"General", icon::Settings}, {L"Hotkeys", icon::Keyboard},
-        {L"Clips & storage", icon::Folder}, {L"Overlay", icon::Monitor}, {L"Privacy", icon::Lock}, {L"Appearance", icon::Color},
-        {L"Backup", icon::Download}, {L"Discord", icon::Chat}, {L"About", icon::Info}};
     const float list_w = 212;
-    u.Text({pc.r.x + 24, pc.r.y + 20, list_w - 24, 46}, L"Settings", kTitle, u.th.text);
+    TitleText(u, {pc.r.x + 24, pc.r.y + 20, list_w - 24, 46}, L"Settings", kTitle, u.th.text, Ui::Id(L"settings-title"));
     float bar = -1;
-    for (int i = 0; i < kSettingsTabs; i++) {   // numbered tabs; an accent bar slides to the open one
+    for (int i = 0; i < kTabCount; i++) {   // numbered tabs; an accent bar slides to the open one
         Rect r{pc.r.x + 14, pc.r.y + 84 + i * 40.f, list_w - 18, 36};
         bool on = g_tab == i, hv = u.Hover(r);
         if (hv) u.hand = true;
@@ -385,15 +390,22 @@ void SettingsPage(Ctx& pc) {
     if (bar >= 0) { float by = u.Anim(Ui::Id(L"set-bar"), bar, 18); u.Fill({pc.r.x + 14, by + 9, 2.5f, 18}, u.th.accent, 1); }
     u.Line(pc.r.x + list_w + 8, pc.r.y + 24, pc.r.x + list_w + 8, pc.r.B() - 24, Alpha(u.th.line, 0.6f));
     Ctx c{u, a, {pc.r.x + list_w + 10, pc.r.y, pc.r.w - list_w - 10, pc.r.h}, d};
-    if (g_tab != 5 && g_tab != 7) ColorPickerClose(u);
-    if (g_tab == 0) { Recording(c); return; }
-    if (g_tab == 1) { Audio(c); return; }
+    if (!Show(5) && !Show(7)) ColorPickerClose(u);
+    if (Show(0)) { Recording(c); return; }
+    if (Show(1)) { Audio(c); return; }
     uint64_t sid = Ui::Id(L"set-scroll", g_tab);
     BeginScroll(u, sid, c.r);
     float x = c.r.x + 32, w = std::min(c.r.w - 64, 980.f), y = c.r.y + 28;
-    auto Top = [&](const std::wstring& title, const std::wstring& sub) { Header(u, {x, y, w, 64}, title, sub); return y + 80; };
+    int tops = 0;   // the first section of a tab gets the page header, the next ones a section title
+    auto Top = [&](const std::wstring& title, const std::wstring& sub) {
+        if (tops++ == 0) { Header(u, {x, y, w, 64}, title, sub); return y + 80; }
+        float ny = y + 30;
+        u.Text({x, ny, w, 30}, title, kHeading, u.th.text);
+        if (!sub.empty()) u.Text({x, ny + 30, w, 20}, sub, kSmall, u.th.sub);
+        return ny + (sub.empty() ? 42 : 60);
+    };
 
-    if (g_tab == 2) {
+    if (Show(2)) {
         y = Top(L"General", L"Startup, the tray and notifications.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             struct T { const wchar_t* label; const wchar_t* help; bool* v; } ts[] = {
@@ -409,7 +421,7 @@ void SettingsPage(Ctx& pc) {
         });
     }
 
-    if (g_tab == 3) {
+    if (Show(3)) {
         y = Top(L"Hotkeys", L"Click a key to change it, then press the new combination (Esc cancels, Backspace turns it off). Mouse buttons 4/5 work too.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             for (auto& act : Actions()) {
@@ -438,7 +450,7 @@ void SettingsPage(Ctx& pc) {
         });
     }
 
-    if (g_tab == 4) {
+    if (Show(4)) {
         y = Top(L"Clips & storage", L"Where clips and screenshots go, and automatic cleanup.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             Rect r = Row(u, x, ry, w, L"Clips folder", d.out_dir, 200);
@@ -475,7 +487,7 @@ void SettingsPage(Ctx& pc) {
         });
     }
 
-    if (g_tab == 5) {
+    if (Show(5)) {
         y = Top(L"Overlay", L"Your keys and mouse drawn into clips, and a status bar over your game.");
         y = Section(u, x, y, w, L"Keyboard & mouse in clips", L"Drawn into your clips and recordings only, never on your screen.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
@@ -550,7 +562,7 @@ void SettingsPage(Ctx& pc) {
 
     }
 
-    if (g_tab == 6) {
+    if (Show(6)) {
         y = Top(L"Privacy", a.s.bot_token.empty() ? L"tone deaf never uploads anything and has no account or telemetry. Everything stays on this PC. (Your Discord status is set through the Discord app: Settings > Discord.)"
                               : L"tone deaf has no account or telemetry and uploads nothing by itself. The only exception is the clip bot (Settings > Discord): while it's on, it posts the clips you ask for to Discord. Your Discord status goes through the Discord app on this PC.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
@@ -566,10 +578,14 @@ void SettingsPage(Ctx& pc) {
         });
     }
 
-    if (g_tab == 7) {
+    if (Show(7)) {
         y = Top(L"Appearance", L"Colour, type, motion and layout. Every change applies at once.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
-            Rect r = Row(u, x, ry, w, L"Accent color", L"One colour for buttons, the page bar and highlights. + picks any colour.", 380);
+            Rect r = Row(u, x, ry, w, L"ASCII theme", L"The startup animation, the colours, the icons and how titles move. Custom: your own accent and background.", 400);
+            if (!dry && u.Segmented(Ui::Id(L"s-theme"), r, {L"Flowers", L"Koi", L"Eye", L"Custom"}, &d.ui_theme)) Commit(c);
+            if (d.ui_theme == 3) {   // the ASCII themes set these themselves
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Accent color", L"One colour for buttons, the page bar and highlights. + picks any colour.", 380);
             if (!dry) {
                 const wchar_t* cols[] = {L"4C7DFF", L"FF5A1F", L"C6F432", L"FF4D8D", L"7FD7FF", L"E8E2D4", L"8B6CFF", L"6BD49A"};
                 for (int i = 0; i < 9; i++) {
@@ -585,6 +601,7 @@ void SettingsPage(Ctx& pc) {
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Tone", L"The base colour of the window.", 330);
             if (!dry && u.Segmented(Ui::Id(L"s-tone"), r, {L"Ink", L"Graphite", L"Midnight"}, &d.ui_tone)) Commit(c);
+            }
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Headings", L"The typeface of page titles and big numbers.", 330);
             if (!dry && u.Segmented(Ui::Id(L"s-font"), r, {L"Condensed", L"Grotesk", L"Mono"}, &d.ui_font)) Commit(c);
@@ -598,7 +615,7 @@ void SettingsPage(Ctx& pc) {
             r = Row(u, x, ry, w, L"ASCII background", L"A faint field of drifting characters behind the pages.", 60);
             if (!dry) { bool v = d.ui_ascii; if (u.Toggle(Ui::Id(L"s-ascii"), r, &v)) { d.ui_ascii = v; Commit(c); } }
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Startup animation", L"The spinning ASCII symbol when the window opens (a click skips it).", 60);
+            r = Row(u, x, ry, w, L"Startup animation", L"The ASCII theme's animation when the window opens (a click skips it).", 60);
             if (!dry) { bool v = d.ui_splash; if (u.Toggle(Ui::Id(L"s-splash"), r, &v)) { d.ui_splash = v; Commit(c); } }
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Home banner", d.home_banner.empty() ? L"A picture of your choice at the top of Home, instead of the status cards." : d.home_banner.substr(d.home_banner.find_last_of(L'\\') + 1), 300);
@@ -619,6 +636,7 @@ void SettingsPage(Ctx& pc) {
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Cat on the clips", L"On Home's recent clips.", 340);
             if (!dry && u.Segmented(Ui::Id(L"s-hcat"), r, {L"Off", L"Black cat", L"Drawn cat"}, &d.home_cat)) Commit(c);
+            if (d.ui_theme == 3) {
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Background", L"", 300);
             int bg = d.bg_picture ? 2 : d.bg_gradient ? 1 : 0;
@@ -637,6 +655,7 @@ void SettingsPage(Ctx& pc) {
                     }
                 }
             }
+            }
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Show page names on hover", L"The icon sidebar slides open with the page names while the mouse is over it.", 60);
             if (!dry) { bool v = d.sidebar_hover; if (u.Toggle(Ui::Id(L"s-sbhover"), r, &v)) { d.sidebar_hover = v; Commit(c); } }
@@ -653,23 +672,29 @@ void SettingsPage(Ctx& pc) {
                     }
                 }
             }
-            Divider(u, x, ry, w);
-            r = GridRow(u, x, ry, w, L"Home widgets", L"", 2, 140, 560);
-            if (!dry) {
-                struct Wd { const wchar_t* k; const wchar_t* n; } ws[] = {{L"status", L"Status cards"}, {L"recent", L"Recent clips"}};
-                for (int i = 0; i < 2; i++) {
-                    std::wstring k = std::wstring(L"w:") + ws[i].k;
-                    bool on = d.hidden_nav.find(k) == std::wstring::npos;
-                    if (u.Checkbox(Ui::Id(k.c_str()), Cell(r, i, 140), &on, ws[i].n)) {
-                        if (on) { size_t p = d.hidden_nav.find(k); d.hidden_nav.erase(p, k.size() + 1); } else d.hidden_nav += k + L",";
-                        Commit(c);
-                    }
-                }
-            }
         });
     }
 
-    if (g_tab == 8) {
+    if (Show(7)) {   // Home: add or remove its widgets
+        y = Top(L"Home", L"What Home shows. Untick a widget to remove it, tick it to add it back.");
+        y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+            struct Wd { const wchar_t* k; const wchar_t* n; } ws[] = {{L"hero", L"Status + headline"}, {L"sound", L"Sound picture"}, {L"status", L"At a glance"},
+                {L"c0", L"Replay number"}, {L"c1", L"Recording number"}, {L"c2", L"Current game"}, {L"c3", L"Storage"}, {L"recent", L"Recent clips"}};
+            Rect r = GridRow(u, x, ry, w, L"Widgets", L"", 8, 180, 720);
+            if (!dry)
+                for (int i = 0; i < 8; i++) {
+                    std::wstring k = std::wstring(L"w:") + ws[i].k;
+                    bool on = d.hidden_nav.find(k) == std::wstring::npos;
+                    if (u.Checkbox(Ui::Id(k.c_str(), 7), Cell(r, i, 180), &on, ws[i].n)) {
+                        if (on) for (size_t p; (p = d.hidden_nav.find(k)) != std::wstring::npos;) d.hidden_nav.erase(p, k.size());
+                        else d.hidden_nav += L"," + k;
+                        Commit(c);
+                    }
+                }
+        });
+    }
+
+    if (Show(8)) {
         y = Top(L"Backup and restore", L"Settings live in tone-deaf.ini next to tone-deaf.exe: copy the folder and tone deaf is portable.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             Rect r = Row(u, x, ry, w, L"Back up settings", L"Save a copy of all settings, hotkeys and game profiles.", 200);
@@ -699,7 +724,7 @@ void SettingsPage(Ctx& pc) {
         });
     }
 
-    if (g_tab == 9) {
+    if (Show(9)) {
         static int taps = 0; static int64_t tap_ms = 0;
         if (u.pressed && Rect{x, y, 220, 44}.Has(u.mx, u.my)) {
             if (NowMs() - tap_ms > 1500) taps = 0;
@@ -710,14 +735,16 @@ void SettingsPage(Ctx& pc) {
         y = Top(L"Discord", bot ? L"Show tone deaf on your Discord profile, and post your clips in Discord with the clip bot."
                                 : L"Show tone deaf on your Discord profile, like a game. tone deaf only tells the Discord app on this PC.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
-            Rect r = Row(u, x, ry, w, L"Show tone deaf on my Discord profile", DiscordRunning() ? L"Discord is open: your friends see \"tao\" with what it's doing." : L"Discord isn't open right now. tone deaf shows up as soon as it is.", 60);
+            Rect r = Row(u, x, ry, w, L"Show tone deaf on my Discord profile", DiscordRunning() ? L"Discord is open: your friends see \"tone deaf\" with what it's doing." : L"Discord isn't open right now. tone deaf shows up as soon as it is.", 60);
             if (!dry) { bool v = d.discord_rpc; if (u.Toggle(Ui::Id(L"dc-on"), r, &v)) { d.discord_rpc = v; Commit(c); } }
+            if (!d.bot_token.empty() || g_owner_preview) {   // only the owner (the PC with the clip bot's token) changes where the button links
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"\"get\" button", L"Where it links (a public https:// page). Empty: no button.", 360);
             if (!dry) { std::wstring t = d.discord_url; if (u.TextInput(Ui::Id(L"dc-url"), r, &t, L"https://", true)) { d.discord_url = t; Commit(c); } }
             if (!d.discord_url.empty() && d.discord_url.rfind(L"https://", 0) != 0) {
                 Divider(u, x, ry, w);
                 Row(u, x, ry, w, L"That link won't show", L"Discord only accepts links that start with https://", 10);
+            }
             }
         });
         if (bot) y = Section(u, x, y + 14, w, L"Clip bot", L"Post your clips in Discord: ,p clip name in a server, or /p clip name in any chat. It's your own bot, run by tone deaf on this PC.");
@@ -757,7 +784,7 @@ void SettingsPage(Ctx& pc) {
         });
     }
 
-    if (g_tab == 10) {
+    if (Show(10)) {
         y = Top(L"About tone deaf", L"");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             Row(u, x, ry, w, L"tone deaf 0.2.0", L"Lightweight game recording and clipping. C++ / Direct3D / Media Foundation, no Electron, no browser, no account.", 10);

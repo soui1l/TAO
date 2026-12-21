@@ -31,4 +31,13 @@ END
 5 RCDATA "../assets/cat-peek.png"
 6 RCDATA "../assets/cat-hang.png"
 // startup screen: the ASCII lily bouquet, LZMS-packed (assets/make-splash.py, src/ui/window.cpp)
-7 RCDATA "../assets/splash.bin"
+7 RCDATA "../assets/splash-flowers.bin"
+8 RCDATA "../assets/splash-koi.bin"
+9 RCDATA "../assets/splash-eye.bin"
+// ASCII theme icons (window, taskbar, tray) and their sidebar logos (assets/make-theme-icons.py)
+11 ICON "../assets/icon-flowers.ico"
+12 ICON "../assets/icon-koi.ico"
+13 ICON "../assets/icon-eye.ico"
+21 RCDATA "../assets/icon-flowers.png"
+22 RCDATA "../assets/icon-koi.png"
+23 RCDATA "../assets/icon-eye.png"

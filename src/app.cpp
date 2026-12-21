@@ -161,6 +161,10 @@ void App::StopEngine() {
 void App::Apply(const Settings& ns) {
     Settings old = s;
     s = ns;
+    if (tray && old.ui_theme != s.ui_theme) {   // the tray icon follows the ASCII theme
+        nid.hIcon = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(ThemeIconRes(s.ui_theme)), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
     if (s.codec != L"hevc" && s.codec != L"av1") s.codec = L"h264";
     s.hevc = s.codec == L"hevc";
     s.games.clear();
@@ -440,7 +444,7 @@ static void AddTray(App& a) {
     a.nid.cbSize = sizeof a.nid; a.nid.hWnd = a.hwnd; a.nid.uID = 1;
     a.nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     a.nid.uCallbackMessage = kTrayMsg;
-    a.nid.hIcon = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+    a.nid.hIcon = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(ThemeIconRes(a.s.ui_theme)), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
     wcscpy(a.nid.szTip, L"tone deaf");
     Shell_NotifyIconW(NIM_ADD, &a.nid);
     a.UpdateTray();
@@ -507,7 +511,7 @@ static LRESULT CALLBACK AppProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             {   // Discord profile: what TAO is doing, and since when (sent only when it changes)
                 static DiscordState last; static int64_t since = _time64(nullptr);
                 DiscordState ds;
-                ds.on = a.s.discord_rpc; ds.show_game = a.s.discord_game; ds.url = a.s.discord_url; ds.game = a.current_game;
+                ds.on = a.s.discord_rpc; ds.show_game = a.s.discord_game; ds.url = a.s.bot_token.empty() ? kGetUrl : a.s.discord_url;   // only the owner (clip bot token on this PC) changes the button ds.game = a.current_game;
                 ds.mode = a.rec.Active() ? (a.rec.Paused() ? 2 : 1) : !a.engine_on ? 3 : a.replay_paused ? 2 : 0;
                 if (ds.mode != last.mode || ds.game != last.game) since = _time64(nullptr);
                 ds.since = since; last = ds;

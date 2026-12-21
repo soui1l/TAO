@@ -65,7 +65,8 @@ struct Theme {   // "ink": near-black, warm off-white type, one sharp accent; ha
     int motion = 2;        // 0 off, 1 calm, 2 full
 };
 Theme ThemeFor(int tone);   // 0 ink, 1 graphite, 2 midnight
-float Ease(float t);        // 0..1 -> eased 0..1 (cubic out)
+float Ease(float t);
+Theme AsciiTheme(int which);   // the colours of an ASCII theme: 0 flowers, 1 koi, 2 eye        // 0..1 -> eased 0..1 (cubic out)
 
 class Ui {
 public:
@@ -116,6 +117,7 @@ public:
     void Icon(Rect r, wchar_t glyph, Color c, Font f = kIcon) { Text(r, std::wstring(1, glyph), f, c, kCenter); }
     float TextWidth(const std::wstring& s, Font f);
     float TextHeight(const std::wstring& s, Font f, float width);
+    std::vector<float> CharX(const std::wstring& s, Font f);   // left edge of each character, then the end
     void SetHeadFont(int style);   // titles/headings/big numbers: 0 condensed (Bahnschrift), 1 grotesk (Segoe UI Variable Display), 2 mono
     // ASCII: a slowly drifting field of characters (redrawn ~8x a second into a cached bitmap, then just blitted), and a
     // "decoding" effect for text (k 0..1: random glyphs resolving left to right)
