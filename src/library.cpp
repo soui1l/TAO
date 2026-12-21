@@ -33,14 +33,14 @@ std::wstring GameFromName(const std::wstring& name) {
     size_t sp = name.find_last_of(L' ');   // "Roblox 3": TAO's names since 0.1.4
     if (sp != std::wstring::npos && sp > 0 && sp + 1 < name.size() && std::all_of(name.begin() + sp + 1, name.end(), [](wchar_t c) { return iswdigit(c) != 0; })) {
         std::wstring g = name.substr(0, sp);
-        return g == L"Desktop" || g == L"TAO" ? L"" : g;
+        return g == L"Desktop" || (g == L"TAO" || g == L"tone deaf") ? L"" : g;
     }
     if (name.size() < 21) return L"";   // older names: "<Game> 2026-12-17 21-53-32"
     size_t p = name.size() - 20;
     while (p > 0 && !(iswdigit(name[p]) && name[p + 4] == L'-' && name[p + 7] == L'-')) { if (name.size() - p > 40) return L""; p--; }
     std::wstring g = name.substr(0, p);
     while (!g.empty() && g.back() == L' ') g.pop_back();
-    return g == L"TAO" ? L"" : g;
+    return (g == L"TAO" || g == L"tone deaf") ? L"" : g;
 }
 bool ValidName(const std::wstring& n) {
     if (n.empty() || n.size() > 200) return false;

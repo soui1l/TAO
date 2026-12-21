@@ -79,7 +79,7 @@ static std::wstring HookDll() {
     if (!data || !size) return L"";
     uint32_t h = 2166136261u;
     for (DWORD i = 0; i < size; i++) h = (h ^ data[i]) * 16777619u;
-    wchar_t path[MAX_PATH]; swprintf(path, MAX_PATH, L"%ls\\tao_hook_%08x.dll", ExeDir().c_str(), h);
+    wchar_t path[MAX_PATH]; swprintf(path, MAX_PATH, L"%ls\\tone-deaf-hook_%08x.dll", ExeDir().c_str(), h);
     if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return path;
     std::wstring tmp = std::wstring(path) + L".tmp";
     HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);

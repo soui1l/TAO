@@ -1,7 +1,7 @@
 #include <winver.h>
-1 ICON "../assets/tao.ico"
-// game capture hook, written next to TAO.exe on first use (src/game.cpp)
-2 RCDATA "../build/tao_hook.dll"
+1 ICON "../assets/tone-deaf.ico"
+// game capture hook, written next to tone-deaf.exe on first use (src/game.cpp)
+2 RCDATA "../build/tone-deaf-hook.dll"
 
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION 0,2,0,0
@@ -17,7 +17,7 @@ BEGIN
       VALUE "ProductName", "tone deaf"
       VALUE "FileVersion", "0.2.0"
       VALUE "ProductVersion", "0.2.0"
-      VALUE "OriginalFilename", "TAO.exe"
+      VALUE "OriginalFilename", "tone-deaf.exe"
     END
   END
   BLOCK "VarFileInfo"
@@ -26,7 +26,7 @@ BEGIN
   END
 END
 // logo for the clip popup (src/overlay.cpp) and the sidebar
-3 RCDATA "../assets/tao-256.png"
+3 RCDATA "../assets/tone-deaf-256.png"
 // cat photos: peeking over the clips card (Home), hanging from the top of the window (status pill)
 5 RCDATA "../assets/cat-peek.png"
 6 RCDATA "../assets/cat-hang.png"

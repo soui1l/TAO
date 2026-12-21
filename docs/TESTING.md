@@ -1,19 +1,19 @@
-# Testing TAO
+# Testing tone deaf
 
 All tests run the real engine on the real GPU (no mocks). Build a test copy next to its own settings so it doesn't
-touch your everyday TAO:
+touch your everyday tone deaf:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build.ps1 -Out build\dev\TAO.exe
+powershell -ExecutionPolicy Bypass -File build.ps1 -Out build\dev\tone-deaf.exe
 ```
 
-`build\dev\tao.ini` is that copy's settings. Set `monitor=2` there to test on your second display, so the main screen
+`build\dev\tone-deaf.ini` is that copy's settings. Set `monitor=2` there to test on your second display, so the main screen
 (and whatever private stuff is on it) is never recorded.
 
 ## Self-test (after every build)
 
 ```powershell
-Start-Process build\dev\TAO.exe -ArgumentList '--selftest', "$PWD\build\dev\selftest.txt" -Wait; Get-Content build\dev\selftest.txt
+Start-Process build\dev\tone-deaf.exe -ArgumentList '--selftest', "$PWD\build\dev\selftest.txt" -Wait; Get-Content build\dev\selftest.txt
 ```
 
 Takes about a minute. Exit code 0 only if every line is PASS. About 36 checks:
@@ -27,7 +27,7 @@ Takes about a minute. Exit code 0 only if every line is PASS. About 36 checks:
 - library: import, metadata, thumbnail, rename (keeps favorite/tags), invalid names rejected, rescan after outside delete
 
 The last line names the encoder and codec actually used. To test another encoder, change `encoder=` (`auto`,
-`nvidia`, `intel`, `amd`, `software`) or `codec=` (`h264`, `hevc`, `av1`) in `build\dev\tao.ini` and run it again.
+`nvidia`, `intel`, `amd`, `software`) or `codec=` (`h264`, `hevc`, `av1`) in `build\dev\tone-deaf.ini` and run it again.
 
 Last results (display 2, Intel UHD): Intel HEVC — all passed; CPU H.264 (`encoder=software`) — all passed,
 510/510 frames encoded.
@@ -35,7 +35,7 @@ Last results (display 2, Intel UHD): Intel HEVC — all passed; CPU H.264 (`enco
 ## UI screenshots
 
 ```powershell
-Start-Process build\dev\TAO.exe -ArgumentList '--uishots', "$PWD\build\dev\shots" -Wait
+Start-Process build\dev\tone-deaf.exe -ArgumentList '--uishots', "$PWD\build\dev\shots" -Wait
 ```
 
 Renders every page, every settings tab and the hover sidebar off-screen to PNG files (no window appears), plus Home
@@ -45,15 +45,15 @@ Clips shots) don't show your own clips.
 
 ### As a separate window process
 
-Start the test copy in the tray first (`build\dev\TAO.exe --minimized`), then run the same `--uishots` command: it
+Start the test copy in the tray first (`build\dev\tone-deaf.exe --minimized`), then run the same `--uishots` command: it
 links to the running recorder like the real window does (live status, a "save" command, the saved clip in the editor)
 and the recorder's own memory can be watched from outside while it runs. Close the tray copy afterwards.
 
 ## Installer
 
 ```powershell
-Start-Process dist\TAO-Setup.exe -ArgumentList '/S' -Wait                                    # install silently
-Start-Process "$env:LOCALAPPDATA\Programs\TAO\uninstall.exe" -ArgumentList '/uninstall','/S' -Wait   # remove
+Start-Process dist\tone-deaf-setup.exe -ArgumentList '/S' -Wait                                    # install silently
+Start-Process "$env:LOCALAPPDATA\Programs\tone-deaf\uninstall.exe" -ArgumentList '/uninstall','/S' -Wait   # remove
 ```
 
 Checked: files, Start menu shortcut and Apps & features entry are created, then all removed by the uninstall.
@@ -64,5 +64,5 @@ Checked: files, Start menu shortcut and Apps & features entry are created, then 
 powershell -ExecutionPolicy Bypass -File bench\medal\run.ps1 -Monitor 2
 ```
 
-Runs a synthetic game and measures its FPS with nothing recording, with TAO and with Medal, alternating so heat and
+Runs a synthetic game and measures its FPS with nothing recording, with tone deaf and with Medal, alternating so heat and
 background noise cancel out. Method and results: [BENCHMARKS.md](BENCHMARKS.md).

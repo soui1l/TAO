@@ -22,7 +22,7 @@ for ($r = 0; $r -lt $Rounds; $r++) {
     $p = Start-Process $cap -ArgumentList '--duponly', ($Seconds + 6) -WindowStyle Hidden -PassThru; Start-Sleep 3
     Mark 'duplication only' { Start-Sleep $Seconds }; $p.WaitForExit(15000) | Out-Null; Start-Sleep 2
     Mark 'baseline' { Start-Sleep $Seconds }
-    $p = Start-Process "$root\dist\TAO.exe" -ArgumentList '--bench', ($Seconds + 6), "$root\build\comp-tao.json" -PassThru; Start-Sleep 4
+    $p = Start-Process "$root\dist\tone-deaf.exe" -ArgumentList '--bench', ($Seconds + 6), "$root\build\comp-tao.json" -PassThru; Start-Sleep 4
     Mark 'full TAO' { Start-Sleep $Seconds }; $p.WaitForExit(30000) | Out-Null; Start-Sleep 2
     Mark 'baseline' { Start-Sleep $Seconds }
 }

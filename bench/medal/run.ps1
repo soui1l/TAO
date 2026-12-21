@@ -4,7 +4,7 @@
 # Measures: game FPS / 1% low / stutters (from the game's own frame timestamps) and each recorder's CPU, RAM and
 # GPU (3D + video-encode engines, Windows "GPU Engine" counters), summed over ALL of its processes.
 #   powershell -ExecutionPolicy Bypass -File bench\medal\run.ps1 [-Seconds 30] [-Rounds 2] [-Warmup 60] [-SkipMedal] [-GameCapture]
-#       [-Ini "codec=hevc;width=1280;height=720;video_kbps=6300;seconds=15"]   (tao.ini overrides for both TAO copies)
+#       [-Ini "codec=hevc;width=1280;height=720;video_kbps=6300;seconds=15"]   (tone-deaf.ini overrides for both TAO copies)
 #       [-Monitor 2]   (display the game runs on and TAO records: 1 = main, then the others left to right)
 # Medal must be closed before starting, with "Screen Recording On App Start" ON and the game's monitor selected.
 # Validity: a TAO phase whose own report shows the wrong source or too few frames is marked INVALID and left out of the
@@ -30,15 +30,15 @@ public static int MinimizeWindowsOf(uint[] pids) {
     return n;
 }
 '@
-# TAO reads tao.ini next to its exe, so each mode gets its own copy: screen capture, and game capture with the bench game opted in.
+# TAO reads tone-deaf.ini next to its exe, so each mode gets its own copy: screen capture, and game capture with the bench game opted in.
 function New-TaoCopy([string]$dir, [string]$games) {
     New-Item -ItemType Directory -Force $dir | Out-Null
-    Copy-Item "$root\dist\TAO.exe" $dir -Force
-    $lines = @(Get-Content "$root\dist\tao.ini" | Where-Object { $_ -notmatch '^\[GameCapture\]|^games=|^monitor=' }) -replace '^\[Recording\]$', "[Recording]`r`nmonitor=$Monitor"
+    Copy-Item "$root\dist\tone-deaf.exe" $dir -Force
+    $lines = @(Get-Content "$root\dist\tone-deaf.ini" | Where-Object { $_ -notmatch '^\[GameCapture\]|^games=|^monitor=' }) -replace '^\[Recording\]$', "[Recording]`r`nmonitor=$Monitor"
     foreach ($kv in ($Ini -split ';' | Where-Object { $_ })) { $k, $v = $kv -split '=', 2; $lines = $lines -replace "^$k=.*", "$k=$v" }
-    ($lines + '[GameCapture]', "games=$games") | Set-Content "$dir\tao.ini" -Encoding ascii
+    ($lines + '[GameCapture]', "games=$games") | Set-Content "$dir\tone-deaf.ini" -Encoding ascii
     Remove-Item "$dir\tao.log" -ErrorAction SilentlyContinue
-    "$dir\TAO.exe"
+    "$dir\tone-deaf.exe"
 }
 $tao = New-TaoCopy "$build\bench-screen" ''
 $taoGame = New-TaoCopy "$build\bench-game" 'TaoBenchGame.exe'
@@ -150,7 +150,7 @@ Stop-Game; $g.WaitForExit(10000) | Out-Null
 $b = [IO.File]::ReadAllBytes($bin); $stamps = New-Object 'long[]' ($b.Length / 8); [Buffer]::BlockCopy($b, 0, $stamps, 0, $b.Length)
 
 # per-phase rows + cost vs surrounding baselines
-$taoFps = [int](Select-String -Path "$build\bench-screen\tao.ini" -Pattern '^fps=(\d+)').Matches[0].Groups[1].Value
+$taoFps = [int](Select-String -Path "$build\bench-screen\tone-deaf.ini" -Pattern '^fps=(\d+)').Matches[0].Groups[1].Value
 $rows = @()
 for ($i = 0; $i -lt $phases.Count; $i++) {
     $p = $phases[$i]; $f = Get-FrameStats $stamps $p.t0 $p.t1
@@ -172,7 +172,7 @@ for ($i = 0; $i -lt $phases.Count; $i++) {
     }
     $rows += [pscustomobject]$row
 }
-$ini = Get-Content "$build\bench-screen\tao.ini" | Where-Object { $_ -match '^(seconds|fps|width|height|video_kbps|codec|system|mic)=' }
+$ini = Get-Content "$build\bench-screen\tone-deaf.ini" | Where-Object { $_ -match '^(seconds|fps|width|height|video_kbps|codec|system|mic)=' }
 $gpuName = (Get-CimInstance Win32_VideoController | Where-Object CurrentRefreshRate | ForEach-Object { "$($_.Name) ($($_.CurrentHorizontalResolution)x$($_.CurrentVerticalResolution) @ $($_.CurrentRefreshRate) Hz)" }) -join '; '
 $out = @("# TAO vs Medal - side-by-side run", "",
     "- Date: $(Get-Date -Format 'yyyy-MM-dd HH:mm')",

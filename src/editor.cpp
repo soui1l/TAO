@@ -793,7 +793,7 @@ std::shared_ptr<ExportJob> StartExport(const Project& p, const ExportSettings& s
         Log("export %ls -> 0x%08lx in %.1f s", s.path.c_str(), (unsigned long)hr, (Now100ns() - t0) / 1e7);
         if (FAILED(hr)) {
             job->failed = true;
-            job->error = hr == E_ABORT ? L"Cancelled" : L"Export failed (see tao.log)";
+            job->error = hr == E_ABORT ? L"Cancelled" : L"Export failed (see tone-deaf.log)";
             DeleteFileW((s.path + L".part").c_str());
         }
         job->done = true;

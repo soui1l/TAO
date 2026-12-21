@@ -1,18 +1,18 @@
-# TAO architecture
+# tone deaf architecture
 
 ## The one idea everything follows
 
 The part that runs while you game (the **recorder**) must be tiny, native, and never touch the CPU for pixels.
 Everything heavy (library, editor, settings UI) lives in a **separate process that only exists while its window is open**.
-Medal keeps 7 Electron processes plus an encoder process alive in the background (measured: 9 processes, ~1.3 GB private memory while recording). TAO's recorder is one 0.57 MB process.
+Medal keeps 7 Electron processes plus an encoder process alive in the background (measured: 9 processes, ~1.3 GB private memory while recording). tone deaf's recorder is one 0.57 MB process.
 
 ## Recorder pipeline (built, working)
 
 ```
  chosen display (monitor=, 1 = main)               opted-in D3D11 game (game capture)
-      │  Desktop Duplication (DuplicateOutput1)          │  tao_hook.dll: at Present, copy back buffer into
+      │  Desktop Duplication (DuplicateOutput1)          │  tone-deaf-hook.dll: at Present, copy back buffer into
       │  ← GPU texture, no copy to RAM                   │  1 of 6 shared GPU textures + signal a shared fence
-      │                                                  │  TAO takes the newest copy the fence says is finished
+      │                                                  │  tone deaf takes the newest copy the fence says is finished
       └──────────────┬───────────────────────────────────┘  (neither side ever waits; duplication released)
                      ▼
  D3D11 VideoProcessor (GPU)                             ← scale to recording size + BGRA→NV12 + BT.709, letterbox, rotation
@@ -26,7 +26,7 @@ Medal keeps 7 Electron processes plus an encoder process alive in the background
  MP4 mux (Media Foundation, stream copy, no re-encode) → clip.mp4.part → rename → clip.mp4
 ```
 
-Source: [src/video.cpp](../src/video.cpp), [src/game.cpp](../src/game.cpp), [src/hook/tao_hook.cpp](../src/hook/tao_hook.cpp), [src/audio.cpp](../src/audio.cpp), [src/replay.cpp](../src/replay.cpp), [src/main.cpp](../src/main.cpp), [src/common.h](../src/common.h).
+Source: [src/video.cpp](../src/video.cpp), [src/game.cpp](../src/game.cpp), [src/hook/tone-deaf-hook.cpp](../src/hook/tone-deaf-hook.cpp), [src/audio.cpp](../src/audio.cpp), [src/replay.cpp](../src/replay.cpp), [src/main.cpp](../src/main.cpp), [src/common.h](../src/common.h).
 
 Key decisions in the hot path:
 
@@ -40,9 +40,9 @@ Key decisions in the hot path:
 | Encoded packets in RAM, not on disk | Zero disk writes while gaming; saving is a memory copy | save takes 22-27 ms |
 | Save = stream copy into MP4 | No re-encode, no GPU work at save time, bit-identical to what was recorded | |
 | Write `.part`, then rename | A crash or full disk can never leave a half-written clip with the real name | self-test checks no `.part` remains |
-| Duplication failure is never fatal | Windows refuses duplication for moments (UAC prompt, mode switch, protected video); TAO retries | hit this live during development |
+| Duplication failure is never fatal | Windows refuses duplication for moments (UAC prompt, mode switch, protected video); tone deaf retries | hit this live during development |
 | `DuplicateOutput1` instead of `DuplicateOutput` | Old call returns "unsupported" when a display is in HDR mode | |
-| Game frames handed over with a fence, not a keyed mutex | Any GPU-side wait between the two processes hurts someone. A keyed mutex made the game's GPU wait for TAO's read: on a busy iGPU the game stalled one frame ~5×/s (1% low 139 → 65 FPS). Opening the game's texture on TAO's encoder device made the encoder wait behind the game (15-25% frames dropped). Now the game copies into a ring of 6 textures and signals a fence; TAO checks the fence on the CPU and converts only finished copies | 1% low with TAO recording: 65 → 120 FPS (baseline 139); [BENCHMARKS.md](BENCHMARKS.md) |
+| Game frames handed over with a fence, not a keyed mutex | Any GPU-side wait between the two processes hurts someone. A keyed mutex made the game's GPU wait for tone deaf's read: on a busy iGPU the game stalled one frame ~5×/s (1% low 139 → 65 FPS). Opening the game's texture on tone deaf's encoder device made the encoder wait behind the game (15-25% frames dropped). Now the game copies into a ring of 6 textures and signals a fence; tone deaf checks the fence on the CPU and converts only finished copies | 1% low with tone deaf recording: 65 → 120 FPS (baseline 139); [BENCHMARKS.md](BENCHMARKS.md) |
 
 RAM cost of the ring is `seconds × bitrate`: 30 s at 20 Mbps ≈ 75 MB; 15 s at 6.3 Mbps ≈ 12 MB.
 Upgrade path when someone wants 5-10 minute buffers: spill old GOPs to a temp file (ShadowPlay-style). Not built yet.
@@ -67,25 +67,25 @@ would apply to the non-FFI code; in the capture/encode path nearly every line is
 ### Media Foundation instead of bundling FFmpeg
 - Hardware encoder MFTs ship with the GPU driver: NVENC, AMF and QSV through one API, no SDKs to bundle.
 - MP4 muxing, AAC encoding and HEVC/H.264 decoding are part of Windows.
-- Result: `TAO.exe` is a single 0.5 MB static file. No DLLs, no runtime installs.
+- Result: `tone-deaf.exe` is a single 0.5 MB static file. No DLLs, no runtime installs.
 - FFmpeg (LGPL, as DLLs) is still the plan for the editor's import of odd formats and filters, loaded only by the editor process.
 
 ### Screen capture by default, game capture for opted-in games
 - **Screen (Desktop Duplication):** lowest overhead for whole-monitor capture, no yellow border, works for everything.
   Its cost: while any duplication is active, Windows can't use "independent flip" for a fullscreen/borderless game and
   composes it through DWM, which costs a GPU-bound game FPS (measured in [BENCHMARKS.md](BENCHMARKS.md)).
-- **Game capture (`tao_hook.dll`, 14 KB):** for games listed in `tao.ini`, TAO loads a hook into the game
+- **Game capture (`tone-deaf-hook.dll`, 14 KB):** for games listed in `tone-deaf.ini`, tone deaf loads a hook into the game
   (`CreateRemoteThread` + `LoadLibraryW`, the method OBS uses). The hook patches `IDXGISwapChain::Present`/`Present1`
   and, at each Present (at most ~2× the recording rate), copies the back buffer into the next of 6 shared GPU
-  textures and signals a shared fence with the frame number. TAO checks the fence from the CPU and converts the newest
-  finished copy. **Neither side ever waits for the other, on the CPU or the GPU**: if TAO falls 5 frames behind, the
+  textures and signals a shared fence with the frame number. tone deaf checks the fence from the CPU and converts the newest
+  finished copy. **Neither side ever waits for the other, on the CPU or the GPU**: if tone deaf falls 5 frames behind, the
   game just skips copies. 6 textures (48 MB of VRAM at 1080p) because a GPU-bound game finishes its copy 2-3 frames
-  after queueing it; with 4, TAO got only ~45 fresh frames/s. While game frames arrive, TAO releases its desktop
+  after queueing it; with 4, tone deaf got only ~45 fresh frames/s. While game frames arrive, tone deaf releases its desktop
   duplication so Windows can flip the game straight to the screen again.
-- Safety rules in the hook: no D3D work in `DllMain`; the DLL pins itself (the game's vtable points into it); if TAO
-  stops sending a heartbeat for 3 s the hook frees its texture and does nothing; a second hook copy (from another TAO
+- Safety rules in the hook: no D3D work in `DllMain`; the DLL pins itself (the game's vtable points into it); if tone deaf
+  stops sending a heartbeat for 3 s the hook frees its texture and does nothing; a second hook copy (from another tone deaf
   build) refuses to start; D3D12 swap chains are detected and reported, not touched.
-- **Opt-in, with an anti-cheat guard:** loading a DLL into a game can get an account banned by anti-cheat. TAO only
+- **Opt-in, with an anti-cheat guard:** loading a DLL into a game can get an account banned by anti-cheat. tone deaf only
   hooks exe names the user lists, and refuses known anti-cheat games and any game with anti-cheat files
   (EasyAntiCheat, BattlEye, …) in its folder or 3 parents. Refusals and failures show a notification and fall back to
   screen capture.
@@ -101,11 +101,11 @@ so it also builds with MSVC.
 - Not Electron (Medal's Electron UI alone was ~640 MB private memory in our measurement), and not Qt either: a small
   immediate-mode toolkit (`src/ui/ui.cpp`) drawn with Direct2D/DirectWrite on a flip-model swap chain, redrawn only when
   something changes. Per-monitor DPI, dark title bar, Windows' own icon font.
-- The window is its own process (`TAO.exe --ui`, same exe), started when you open it and gone when you close it, so
-  while you play TAO is only the recorder in the tray and everything the window used (GPU devices, video decoders,
+- The window is its own process (`tone-deaf.exe --ui`, same exe), started when you open it and gone when you close it, so
+  while you play tone deaf is only the recorder in the tray and everything the window used (GPU devices, video decoders,
   thumbnails, driver caches) goes back to Windows. `src/link.cpp`: the recorder publishes its state (recording, FPS,
   audio meters, performance history, hotkey status) in shared memory, 10x a second while the window is open; the window
-  sends actions as WM_COPYDATA, accepted only from this same TAO.exe. While the window runs it owns `library.db`: the
+  sends actions as WM_COPYDATA, accepted only from this same tone-deaf.exe. While the window runs it owns `library.db`: the
   recorder hands it new clips (with game name and bookmarks) and reloads the library when the window exits. The recorder
   never decodes video: thumbnails are made in the window process.
 - Measured (private bytes, Intel UHD recording display 2 at 720p, replay buffer full): recorder 244 MB before opening
@@ -122,7 +122,7 @@ so it also builds with MSVC.
   control) are applied before and after the media types: the CPU encoder ignores them if set only after, and then emits
   B-frames the passthrough muxer can't time (caught by the self-test's frame-rate check).
 - **Audio** (`src/audio.cpp`): system audio on the default output through process loopback in exclude mode (everything
-  except TAO's own processes, so its clip sound and previews aren't recorded; a chosen device uses plain loopback), mic (optional Windows voice processing: noise suppression and
+  except tone deaf's own processes, so its clip sound and previews aren't recorded; a chosen device uses plain loopback), mic (optional Windows voice processing: noise suppression and
   echo cancellation), process loopback (game only, Discord) each as its own track; volume, gate, push-to-talk, sync offset.
 - **File recording** (`src/recorder.cpp`): taps the same encoded packets as the replay, so recording costs no second
   encode. Fragmented MP4 (survives a crash) for H.264; regular MP4 for HEVC/AV1, which Windows' fMP4 writer rejects.
@@ -133,16 +133,16 @@ so it also builds with MSVC.
   WASAPI preview, export on a separate GPU device to the hardware encoder.
 - **Games** (`src/games.cpp`): foreground game detection (store library folders, or full-screen 3D apps), installed-game
   scan (Steam, Epic, GOG), per-game profiles.
-- **Window link** (`src/link.cpp`): the window runs as its own process (`TAO.exe --ui`) and reads the recorder's status
-  from shared memory; commands go back by WM_COPYDATA, accepted only from the same TAO.exe. Nothing is uploaded anywhere.
+- **Window link** (`src/link.cpp`): the window runs as its own process (`tone-deaf.exe --ui`) and reads the recorder's status
+  from shared memory; commands go back by WM_COPYDATA, accepted only from the same tone-deaf.exe. Nothing is uploaded anywhere.
 - **Keyboard & mouse in clips** (`src/inputviz.cpp`): D2D draws the panel into a small BGRA texture only when a key
   changes; every encoded frame gets it blended onto its NV12 planes by two tiny shader draws (luma, then half-size
-  chroma) in TAO's own device-context state. Never on screen. Self-tested on a synthetic frame and in a real clip.
+  chroma) in tone deaf's own device-context state. Never on screen. Self-tested on a synthetic frame and in a real clip.
 - **Discord** (`src/discord.cpp`): Rich Presence over the Discord app's local pipe (`\\.\pipe\discord-ipc-N`), sent only
-  when something shown changes (at most every 4 s). TAO opens no internet connection.
+  when something shown changes (at most every 4 s). tone deaf opens no internet connection.
 - **Memory**: the recorder hands start-up memory back to Windows 3 s after the engine starts and after each save, and
   the window process does when you switch away; Task Manager then shows ~10-15 MB + the replay buffer for the recorder.
-- **Installer** (`src/setup.cpp`): per-user, no admin, embeds TAO.exe, Start menu + Apps & features entry, uninstall
+- **Installer** (`src/setup.cpp`): per-user, no admin, embeds tone-deaf.exe, Start menu + Apps & features entry, uninstall
   keeps clips.
 
 ## What exists vs what's not built
@@ -153,7 +153,7 @@ Not built, and why:
 - **Game capture for Direct3D 12, Vulkan, OpenGL and 32-bit games**: each needs its own hook; these games are recorded
   with screen capture instead.
 - **Auto-update**: needs a download server, and the spec says no cloud. New versions install over the old one with
-  `TAO-Setup.exe`.
+  `tone-deaf-setup.exe`.
 - **AI highlight detection**: listed as optional; it would need a model running while you play, against the low-overhead goal.
 - **HDR recording/screenshots**: HDR screens are recorded tone-mapped to SDR.
 - **Variable frame rate**: clips are constant frame rate (repeated frames compress to almost nothing).

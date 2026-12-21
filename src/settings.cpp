@@ -153,6 +153,12 @@ Settings LoadSettings(const std::wstring& f) {
     s.games.clear();
     for (auto& g : s.profiles) if (g.capture && !g.hidden) s.games.push_back(g.exe);
     s.hotkey = s.Hotkey(L"save");
+    for (std::wstring* p : {&s.home_banner, &s.bg_image, &s.clip_sound_file}) {   // the folder moved (0.2.1 rename, a copied folder): the same file next to the exe
+        size_t k = p->find_last_of(L'\\');
+        if (k == std::wstring::npos || GetFileAttributesW(p->c_str()) != INVALID_FILE_ATTRIBUTES) continue;
+        std::wstring here = ExeDir() + p->substr(k);
+        if (GetFileAttributesW(here.c_str()) != INVALID_FILE_ATTRIBUTES) *p = here;
+    }
     if (fresh) SaveSettings(f, s);
     return s;
 }

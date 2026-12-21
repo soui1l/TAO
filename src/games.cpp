@@ -17,7 +17,7 @@ std::wstring FileName(const std::wstring& p) { return p.substr(p.find_last_of(L"
 const wchar_t* kNotGames[] = {L"explorer.exe", L"chrome.exe", L"msedge.exe", L"firefox.exe", L"opera.exe", L"brave.exe", L"vlc.exe",
                               L"mpc-hc64.exe", L"mpc-be64.exe", L"potplayermini64.exe", L"wmplayer.exe", L"video.ui.exe", L"teams.exe",
                               L"ms-teams.exe", L"powerpnt.exe", L"discord.exe", L"steam.exe", L"steamwebhelper.exe", L"epicgameslauncher.exe",
-                              L"tao.exe", L"applicationframehost.exe", L"searchhost.exe", L"startmenuexperiencehost.exe", L"lockapp.exe",
+                              L"tao.exe", L"tone-deaf.exe", L"applicationframehost.exe", L"searchhost.exe", L"startmenuexperiencehost.exe", L"lockapp.exe",
                               L"shellexperiencehost.exe", L"textinputhost.exe", L"obs64.exe", L"medal.exe", L"code.exe", L"devenv.exe",
                               L"snippingtool.exe", L"screenclippinghost.exe", L"sharex.exe", L"photos.exe", L"microsoft.photos.exe", L"mspaint.exe",
                               L"magnify.exe", L"spotify.exe", L"claude.exe", L"slack.exe", L"notion.exe", L"obsidian.exe", L"whatsapp.exe",

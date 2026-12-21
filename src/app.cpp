@@ -24,10 +24,10 @@ void Log(const char* fmt, ...) {
     va_list ap; va_start(ap, fmt); vsnprintf(msg, sizeof msg, fmt, ap); va_end(ap);
     SYSTEMTIME t; GetLocalTime(&t);
     std::lock_guard<std::mutex> l(g_log_m);
-    std::wstring path = g_dir + L"\\tao.log";
+    std::wstring path = g_dir + L"\\tone-deaf.log";
     WIN32_FILE_ATTRIBUTE_DATA fa;
     if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa) && fa.nFileSizeLow > (4u << 20))  // keep the log small
-        MoveFileExW(path.c_str(), (g_dir + L"\\tao.old.log").c_str(), MOVEFILE_REPLACE_EXISTING);
+        MoveFileExW(path.c_str(), (g_dir + L"\\tone-deaf.old.log").c_str(), MOVEFILE_REPLACE_EXISTING);
     if (FILE* f = _wfopen(path.c_str(), L"a")) {
         fprintf(f, "%02d:%02d:%02d.%03d %s\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, msg);
         fclose(f);
@@ -48,7 +48,7 @@ int64_t g_last_frames = 0, g_last_dropped = 0;
 std::wstring Sanitize(std::wstring s) {
     for (auto& c : s) if (wcschr(L"\\/:*?\"<>|", c) || c < 32) c = L'_';
     while (!s.empty() && (s.back() == L' ' || s.back() == L'.')) s.pop_back();
-    return s.empty() ? L"TAO" : s;
+    return s.empty() ? L"tone deaf" : s;
 }
 
 int64_t ProcessCpu() {
@@ -62,8 +62,9 @@ void SetStartup(bool on) {
     if (on) {
         wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
         std::wstring v = L"\"" + std::wstring(exe) + L"\" --minimized";
-        RegSetValueExW(k, L"TAO", 0, REG_SZ, (const BYTE*)v.c_str(), (DWORD)((v.size() + 1) * sizeof(wchar_t)));
-    } else RegDeleteValueW(k, L"TAO");
+        RegDeleteValueW(k, L"TAO");   // the name before 0.2.1
+        RegSetValueExW(k, L"tone deaf", 0, REG_SZ, (const BYTE*)v.c_str(), (DWORD)((v.size() + 1) * sizeof(wchar_t)));
+    } else { RegDeleteValueW(k, L"tone deaf"); RegDeleteValueW(k, L"TAO"); }
     RegCloseKey(k);
 }
 }  // namespace
@@ -107,7 +108,7 @@ HRESULT App::StartEngine() {
     HRESULT hr = video.Start(e);
     if (FAILED(hr)) {
         engine_error = L"Recording could not start (error 0x" + [&] { wchar_t b[16]; swprintf(b, 16, L"%08lX", (unsigned long)hr); return std::wstring(b); }() +
-                       L"). Details are in tao.log next to TAO.exe.";
+                       L"). Details are in tone-deaf.log next to tone-deaf.exe.";
         Log("engine start failed 0x%08lx", (unsigned long)hr);
         return hr;
     }
@@ -262,7 +263,7 @@ void App::SaveReplay(bool long_clip) {
         CoUninitialize();
         saving = false;
         RunOnMain([this, hr, path, game, marks, base, seconds] {
-            if (FAILED(hr)) { Notify(L"Clip not saved", hr == MF_E_NOT_INITIALIZED ? L"Nothing recorded yet." : L"See tao.log for details."); return; }
+            if (FAILED(hr)) { Notify(L"Clip not saved", hr == MF_E_NOT_INITIALIZED ? L"Nothing recorded yet." : L"See tone-deaf.log for details."); return; }
             last_clip = path;
             std::vector<double> rel;
             for (double m : marks) { double r = m - base / 1e7; if (r >= 0 && r <= seconds + 2) rel.push_back(r); }
@@ -289,7 +290,7 @@ void App::Screenshot() {
         CoUninitialize();
         auto shared = std::make_shared<std::vector<uint8_t>>(std::move(px));
         RunOnMain([this, hr, path, clip, game, shared, w, h] {
-            if (FAILED(hr)) { Notify(L"Screenshot failed", L"See tao.log for details."); Log("screenshot failed 0x%08lx", (unsigned long)hr); return; }
+            if (FAILED(hr)) { Notify(L"Screenshot failed", L"See tone-deaf.log for details."); Log("screenshot failed 0x%08lx", (unsigned long)hr); return; }
             if (clip) CopyImageToClipboard(hwnd, shared->data(), w, h);
             AddToLibrary(*this, path, game, {}, false);
             if (s.clip_popup) ClipPopup(clip ? L"Screenshot saved and copied" : L"Screenshot saved", game.empty() ? L"Desktop" : game);
@@ -308,7 +309,7 @@ void App::StartRecording() {
     for (int i = 0; i < 40; i++) {
         HRESULT hr = rec.Start(path, video.track, audio, audio_names);
         if (hr != MF_E_NOT_INITIALIZED) {
-            if (FAILED(hr)) { Notify(L"Recording could not start", L"See tao.log for details."); return; }
+            if (FAILED(hr)) { Notify(L"Recording could not start", L"See tone-deaf.log for details."); return; }
             bookmarks.clear();
             Notify(L"Recording started", L"Saving to " + path.substr(path.find_last_of(L'\\') + 1));
             UpdateTray(); OverlayUpdate(); MainWindowRefresh();
@@ -607,6 +608,9 @@ static int RunWindowProcess(App& app, HINSTANCE inst, const wchar_t* inst_name, 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
     g_dir = exe; g_dir.resize(g_dir.find_last_of(L'\\'));
+    // 0.2.1 renamed the files: an older tao.ini / tao.log next to the exe carries over
+    for (auto [from, to] : {std::pair{L"\\tao.ini", L"\\tone-deaf.ini"}, std::pair{L"\\tao.log", L"\\tone-deaf.log"}})
+        if (GetFileAttributesW((g_dir + to).c_str()) == INVALID_FILE_ATTRIBUTES) MoveFileW((g_dir + from).c_str(), (g_dir + to).c_str());
     int argc = 0; LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     std::wstring mode = argc > 1 ? argv[1] : L"";
     bool interactive = mode.empty() || mode == L"--minimized";
@@ -644,7 +648,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
 
     App app; g_app = &app;
-    app.ini = g_dir + L"\\tao.ini";
+    app.ini = g_dir + L"\\tone-deaf.ini";
     bool first_run = GetFileAttributesW(app.ini.c_str()) == INVALID_FILE_ATTRIBUTES;
     app.s = LoadSettings(app.ini);
     if (mode != L"--ui")

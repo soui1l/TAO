@@ -1,4 +1,4 @@
-// tao_hook.dll: loaded into an opted-in game by TAO. Hooks IDXGISwapChain::Present/Present1 (D3D11) and copies the
+// tone-deaf-hook.dll: loaded into an opted-in game by tone deaf. Hooks IDXGISwapChain::Present/Present1 (D3D11) and copies the
 // back buffer into shared textures that TAO encodes (handoff rules: hook_shared.h). Never blocks the game: if TAO
 // hasn't taken the previous frame yet, this frame is simply skipped. If TAO isn't running (stale heartbeat) it idles.
 #include "../hook_shared.h"

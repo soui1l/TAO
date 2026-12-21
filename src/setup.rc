@@ -1,5 +1,5 @@
-// TAO-Setup.exe resources: icon, embedded TAO.exe (copied to build\payload.exe by build.ps1), asInvoker manifest
+// tone-deaf-setup.exe resources: icon, embedded tone-deaf.exe (copied to build\payload.exe by build.ps1), asInvoker manifest
 // (without it Windows' installer detection would ask for admin because the name contains "Setup").
-1 ICON "../assets/tao.ico"
+1 ICON "../assets/tone-deaf.ico"
 1 RCDATA "../build/payload.exe"
 1 24 "setup.manifest"

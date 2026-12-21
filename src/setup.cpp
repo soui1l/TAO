@@ -1,14 +1,16 @@
-// TAO-Setup.exe: per-user installer (no admin) with TAO.exe embedded as RCDATA 1.
-//   TAO-Setup.exe               no questions: install/upgrade to %LOCALAPPDATA%\Programs\TAO, Start menu + desktop shortcuts,
-//                               Apps & features entry, then start TAO
-//   uninstall.exe /uninstall    (this same exe, copied into the install folder) removes TAO; clips are kept
+// tone-deaf-setup.exe: per-user installer (no admin) with tone-deaf.exe embedded as RCDATA 1.
+//   tone-deaf-setup.exe         no questions: install/upgrade to %LOCALAPPDATA%\Programs\tone-deaf (an older
+//                               Programs\TAO moves over), Start menu + desktop shortcuts, Apps & features entry, then start it
+//   uninstall.exe /uninstall    (this same exe, copied into the install folder) removes tone deaf; clips are kept
 //   add /S to either for no dialogs
 #include <windows.h>
 #include <shlobj.h>
 #include <tlhelp32.h>
 #include <string>
 
-static const wchar_t* kUninstKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TAO";
+static const wchar_t* kUninstKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\tone-deaf";
+static const wchar_t* kOldUninstKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TAO";   // before 0.2.1
+static const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 static std::wstring g_dir;
 static bool g_quiet;  // /S: no dialogs, TAO not started (scripted installs, tests)
 
@@ -23,17 +25,16 @@ static void Say(const wchar_t* text, UINT icon = MB_ICONINFORMATION) { if (!g_qu
 static std::wstring Shortcut(REFKNOWNFOLDERID where) { return Known(where) + L"\\tone deaf.lnk"; }   // the app is "tone deaf" since 0.2
 static std::wstring OldShortcut(REFKNOWNFOLDERID where) { return Known(where) + L"\\tao.lnk"; }
 
-// Closes only the TAO.exe running from the install folder (so its files can be replaced or removed).
-static void CloseInstalledTao() {
-    std::wstring target = g_dir + L"\\TAO.exe";
+// Closes only tone deaf running from `dir` (so its files can be replaced, moved or removed); older ones were TAO.exe.
+static void CloseRunning(const std::wstring& dir) {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     PROCESSENTRY32W pe{sizeof(pe)};
     for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
-        if (lstrcmpiW(pe.szExeFile, L"TAO.exe")) continue;
+        if (lstrcmpiW(pe.szExeFile, L"tone-deaf.exe") && lstrcmpiW(pe.szExeFile, L"TAO.exe")) continue;
         HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID);
         if (!h) continue;
         wchar_t path[MAX_PATH]; DWORD n = MAX_PATH;
-        if (QueryFullProcessImageNameW(h, 0, path, &n) && !lstrcmpiW(path, target.c_str())) { TerminateProcess(h, 0); WaitForSingleObject(h, 3000); }
+        if (QueryFullProcessImageNameW(h, 0, path, &n) && !lstrcmpiW(path, (dir + L"\\" + pe.szExeFile).c_str())) { TerminateProcess(h, 0); WaitForSingleObject(h, 3000); }
         CloseHandle(h);
     }
     CloseHandle(snap);
@@ -44,12 +45,12 @@ static bool WriteTao() {
     if (!r) return false;
     const void* data = LockResource(LoadResource(nullptr, r));
     DWORD size = SizeofResource(nullptr, r);
-    std::wstring tmp = g_dir + L"\\TAO.exe.new";
+    std::wstring tmp = g_dir + L"\\tone-deaf.exe.new";
     HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return false;
     DWORD w = 0; BOOL ok = WriteFile(f, data, size, &w, nullptr) && w == size;
     CloseHandle(f);
-    if (ok) ok = MoveFileExW(tmp.c_str(), (g_dir + L"\\TAO.exe").c_str(), MOVEFILE_REPLACE_EXISTING);
+    if (ok) ok = MoveFileExW(tmp.c_str(), (g_dir + L"\\tone-deaf.exe").c_str(), MOVEFILE_REPLACE_EXISTING);
     if (!ok) DeleteFileW(tmp.c_str());
     return ok;
 }
@@ -58,12 +59,41 @@ static void SetStr(HKEY k, const wchar_t* name, const std::wstring& v) {
     RegSetValueExW(k, name, 0, REG_SZ, (const BYTE*)v.c_str(), (DWORD)((v.size() + 1) * sizeof(wchar_t)));
 }
 
+// 0.2.1 renamed the folder and the files. An older install moves over whole: settings, library, thumbnails, your
+// pictures (tone deaf renames tao.ini itself on its first start). If the folder can't be moved, its files are copied.
+static void MoveOldInstall() {
+    std::wstring old = Known(FOLDERID_LocalAppData) + L"\\Programs\\TAO";
+    if (GetFileAttributesW(old.c_str()) == INVALID_FILE_ATTRIBUTES || GetFileAttributesW(g_dir.c_str()) != INVALID_FILE_ATTRIBUTES) return;
+    CloseRunning(old);
+    if (!MoveFileW(old.c_str(), g_dir.c_str())) {
+        SHCreateDirectoryExW(nullptr, g_dir.c_str(), nullptr);
+        WIN32_FIND_DATAW fd;
+        HANDLE fh = FindFirstFileW((old + L"\\*").c_str(), &fd);
+        if (fh != INVALID_HANDLE_VALUE) {
+            do if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) CopyFileW((old + L"\\" + fd.cFileName).c_str(), (g_dir + L"\\" + fd.cFileName).c_str(), TRUE);
+            while (FindNextFileW(fh, &fd));
+            FindClose(fh);
+        }
+    }
+    DeleteFileW((g_dir + L"\\TAO.exe").c_str());   // the new exe and uninstaller are written next
+    RegDeleteTreeW(HKEY_CURRENT_USER, kOldUninstKey);
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE | KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExW(k, L"TAO", nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS) {   // it started with Windows: keep that
+            RegDeleteValueW(k, L"TAO");
+            SetStr(k, L"tone deaf", L"\"" + g_dir + L"\\tone-deaf.exe\" --minimized");
+        }
+        RegCloseKey(k);
+    }
+}
+
 static int Install() {
+    MoveOldInstall();
     SHCreateDirectoryExW(nullptr, g_dir.c_str(), nullptr);
-    CloseInstalledTao();
-    if (!WriteTao()) { Say(L"Couldn't write TAO.exe. Exit tone deaf from its tray icon and run setup again.", MB_ICONERROR); return 2; }
+    CloseRunning(g_dir);
+    if (!WriteTao()) { Say(L"Couldn't write tone-deaf.exe. Exit tone deaf from its tray icon and run setup again.", MB_ICONERROR); return 2; }
     wchar_t self[MAX_PATH]; GetModuleFileNameW(nullptr, self, MAX_PATH);
-    std::wstring uninst = g_dir + L"\\uninstall.exe", exe = g_dir + L"\\TAO.exe";
+    std::wstring uninst = g_dir + L"\\uninstall.exe", exe = g_dir + L"\\tone-deaf.exe";
     CopyFileW(self, uninst.c_str(), FALSE);
 
     IShellLinkW* sl = nullptr;
@@ -102,18 +132,18 @@ static int Install() {
 
 static int Uninstall() {
     if (!Ask(L"Remove tone deaf and its settings?\n\nYour clips and screenshots are kept.")) return 1;
-    CloseInstalledTao();
+    CloseRunning(g_dir);
     DeleteFileW(Shortcut(FOLDERID_Programs).c_str()); DeleteFileW(OldShortcut(FOLDERID_Programs).c_str());
     DeleteFileW(Shortcut(FOLDERID_Desktop).c_str()); DeleteFileW(OldShortcut(FOLDERID_Desktop).c_str());
     RegDeleteTreeW(HKEY_CURRENT_USER, kUninstKey);
     HKEY k;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &k) == ERROR_SUCCESS) {
-        RegDeleteValueW(k, L"TAO"); RegCloseKey(k);
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &k) == ERROR_SUCCESS) {
+        RegDeleteValueW(k, L"tone deaf"); RegDeleteValueW(k, L"TAO"); RegCloseKey(k);
     }
-    // Only files TAO itself creates; the folder goes only if nothing else is left (e.g. a Clips fallback folder stays).
-    for (const wchar_t* f : {L"TAO.exe", L"tao_hook.dll", L"tao.ini", L"tao.log", L"library.db", L"wgc.json"}) DeleteFileW((g_dir + L"\\" + f).c_str());
+    // Only files tone deaf itself creates (and the tao names from before 0.2.1); the folder goes only if nothing else is left (e.g. a Clips fallback folder stays).
+    for (const wchar_t* f : {L"tone-deaf.exe", L"tone-deaf.ini", L"tone-deaf.log", L"tone-deaf.old.log", L"TAO.exe", L"tao.ini", L"tao.log", L"tao.old.log", L"library.db", L"wgc.json"}) DeleteFileW((g_dir + L"\\" + f).c_str());
     // This exe is running, so a hidden cmd removes it and the cache once we've exited.
-    std::wstring cmd = L"cmd.exe /c ping -n 3 127.0.0.1 >nul & del /f /q \"" + g_dir + L"\\uninstall.exe\" & del /f /q \"" + g_dir + L"\\clip-sound.*\" & del /f /q \"" + g_dir + L"\\banner.*\" & rd /s /q \"" + g_dir +
+    std::wstring cmd = L"cmd.exe /c ping -n 3 127.0.0.1 >nul & del /f /q \"" + g_dir + L"\\uninstall.exe\" & del /f /q \"" + g_dir + L"\\clip-sound.*\" & del /f /q \"" + g_dir + L"\\banner.*\" & del /f /q \"" + g_dir + L"\\*hook_*.dll\" & rd /s /q \"" + g_dir +
                        L"\\cache\" & rd \"" + g_dir + L"\"";
     STARTUPINFOW si{sizeof(si)}; PROCESS_INFORMATION pi{};
     wchar_t tmp[MAX_PATH]; GetTempPathW(MAX_PATH, tmp);  // cmd must not sit inside the folder it removes
@@ -124,7 +154,7 @@ static int Uninstall() {
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmd, int) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    g_dir = Known(FOLDERID_LocalAppData) + L"\\Programs\\TAO";
+    g_dir = Known(FOLDERID_LocalAppData) + L"\\Programs\\tone-deaf";
     g_quiet = wcsstr(cmd, L"/S");
     return wcsstr(cmd, L"/uninstall") ? Uninstall() : Install();
 }

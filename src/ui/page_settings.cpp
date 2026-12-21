@@ -670,7 +670,7 @@ void SettingsPage(Ctx& pc) {
     }
 
     if (g_tab == 8) {
-        y = Top(L"Backup and restore", L"Settings live in tao.ini next to TAO.exe: copy the folder and tone deaf is portable.");
+        y = Top(L"Backup and restore", L"Settings live in tone-deaf.ini next to tone-deaf.exe: copy the folder and tone deaf is portable.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             Rect r = Row(u, x, ry, w, L"Back up settings", L"Save a copy of all settings, hotkeys and game profiles.", 200);
             if (!dry && u.Button(Ui::Id(L"b-exp"), r, L"Export...", icon::Export)) {
@@ -762,11 +762,11 @@ void SettingsPage(Ctx& pc) {
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             Row(u, x, ry, w, L"tone deaf 0.2.0", L"Lightweight game recording and clipping. C++ / Direct3D / Media Foundation, no Electron, no browser, no account.", 10);
             Divider(u, x, ry, w);
-            Rect r = Row(u, x, ry, w, L"Log file", L"tao.log next to TAO.exe: useful if something goes wrong.", 200);
-            if (!dry && u.Button(Ui::Id(L"ab-log"), r, L"Open log")) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + ExeDir() + L"\\tao.log\"").c_str(), nullptr, SW_SHOWNORMAL);
+            Rect r = Row(u, x, ry, w, L"Log file", L"tone-deaf.log next to tone-deaf.exe: useful if something goes wrong.", 200);
+            if (!dry && u.Button(Ui::Id(L"ab-log"), r, L"Open log")) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + ExeDir() + L"\\tone-deaf.log\"").c_str(), nullptr, SW_SHOWNORMAL);
             Divider(u, x, ry, w);
-            Row(u, x, ry, w, L"Updates", a.s.bot_token.empty() ? L"tone deaf doesn't check the internet by itself (no background connections). Download new versions yourself and replace TAO.exe; settings and clips are kept."
-                              : L"tone deaf doesn't check for updates or connect anywhere by itself (the clip bot talks to Discord only while it's on). Download new versions yourself and replace TAO.exe; settings and clips are kept.", 10);
+            Row(u, x, ry, w, L"Updates", a.s.bot_token.empty() ? L"tone deaf doesn't check the internet by itself (no background connections). Download new versions yourself and replace tone-deaf.exe; settings and clips are kept."
+                              : L"tone deaf doesn't check for updates or connect anywhere by itself (the clip bot talks to Discord only while it's on). Download new versions yourself and replace tone-deaf.exe; settings and clips are kept.", 10);
         });
     }
     EndScroll(u, sid, y + 60);
