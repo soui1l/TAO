@@ -3,7 +3,8 @@
 // It posts the clips on this PC, so only the people whose PC this is can use it: the Discord accounts signed in to the
 // Discord app here, and the bot's owner. Anyone else is told to get tao for their own clips.
 // Gateway (WebSocket) and REST over WinHTTP, both built into Windows. Clips over Discord's upload limit are shrunk by a
-// short-lived "TAO.exe --shrink" process, so the recorder never loads video decoders.
+// short-lived "tone-deaf.exe --shrink" process, so the recorder never loads video decoders; the stats cards (,val ,dl) are
+// looked up and drawn by "--card" the same way, so their downloads and drawing never stay in the recorder's memory.
 #include "common.h"
 #include "editor.h"
 #include "library.h"
@@ -59,7 +60,22 @@ std::string Url(const std::wstring& w) {   // percent-encoded, for a path or a q
     for (unsigned char ch : U8(w)) { if (isalnum(ch) || (ch && strchr("-_.~", ch))) o += (char)ch; else { char b[4]; snprintf(b, 4, "%%%02X", ch); o += b; } }
     return o;
 }
-std::wstring TempFile(const wchar_t* ext) { wchar_t t[MAX_PATH]; GetTempPathW(MAX_PATH, t); return std::wstring(t) + L"tao-bot-" + std::to_wstring(GetTickCount64()) + ext; }
+std::wstring TempFile(const wchar_t* ext) {
+    static std::atomic<int> n{0};
+    wchar_t t[MAX_PATH]; GetTempPathW(MAX_PATH, t);
+    return std::wstring(t) + L"tao-bot-" + std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(++n) + ext;
+}
+std::string ReadAll(const std::wstring& p) {
+    std::string o; char buf[16384];
+    if (FILE* f = _wfopen(p.c_str(), L"rb")) { for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) o.append(buf, n); fclose(f); }
+    return o;
+}
+bool WriteAll(const std::wstring& p, const std::string& s) {
+    FILE* f = _wfopen(p.c_str(), L"wb");
+    if (!f) return false;
+    bool ok = fwrite(s.data(), 1, s.size(), f) == s.size();
+    return fclose(f) == 0 && ok;
+}
 uint64_t FileSize(const std::wstring& p) {
     WIN32_FILE_ATTRIBUTE_DATA a;
     return GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &a) ? ((uint64_t)a.nFileSizeHigh << 32) | a.nFileSizeLow : 0;
@@ -76,7 +92,11 @@ struct J {
 };
 struct Parser {
     const char *p, *e;   // the text is a std::string, so *e is a '\0'
-    bool lean = false;   // leave out "rounds" and "kills": most of a Valorant match, never shown
+    bool lean = false;   // leave out the lists below: most of a match, never shown
+    static bool Bulk(const std::string& k) {
+        for (const char* x : {"rounds", "kills", "match_paths", "damage_matrix", "objectives", "items", "pings", "death_details", "power_up_buffs", "accolades", "custom_user_stats", "gold_sources", "friends"}) if (k == x) return true;
+        return false;
+    }
     void Skip() {        // one whole object or array, unread
         for (int depth = 0; p < e;) {
             char ch = *p++;
@@ -116,7 +136,7 @@ struct Parser {
             v.t = J::Obj; p++; Ws();
             while (p < e && *p == '"') {
                 std::string k = Str(); Ws(); if (*p == ':') p++; Ws();
-                if (lean && (*p == '[' || *p == '{') && (k == "rounds" || k == "kills")) Skip(); else v.o.emplace_back(k, Val(depth + 1));
+                if (lean && (*p == '[' || *p == '{') && Bulk(k)) Skip(); else v.o.emplace_back(k, Val(depth + 1));
                 Ws(); if (*p == ',') p++; Ws();
             }
             p++;
@@ -204,7 +224,7 @@ std::string Unprotect(const std::wstring& blob) {
 
 // ---------------------------------------------------------------- one run of the bot (a new one when the token changes)
 constexpr const char* kBoundary = "taoClipBot9f3a7c2e";
-const wchar_t* kNames[] = {L"p", L"list", L"game", L"val", L"roblox", L"music", L"cmds"};
+const wchar_t* kNames[] = {L"p", L"list", L"game", L"val", L"dl", L"roblox", L"music", L"cmds"};
 
 struct Bot {
     std::string token, app, me, owner;
@@ -300,17 +320,22 @@ struct Bot {
         return code;
     }
 
-    // A copy of a clip that fits under `bytes`, made by its own short-lived process (one at a time: the game comes first).
-    bool Shrink(const std::wstring& in, const std::wstring& out, double bytes) {
-        static std::mutex one; std::lock_guard<std::mutex> l(one);
+    // This exe again, as a short-lived helper with its own memory. True: it finished and says it worked.
+    static bool Helper(const std::wstring& args, DWORD ms) {
         wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        std::wstring cmd = L"\"" + std::wstring(exe) + L"\" --shrink \"" + in + L"\" \"" + out + L"\" " + std::to_wstring((long long)bytes);
+        std::wstring cmd = L"\"" + std::wstring(exe) + L"\" " + args;
         STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{};
         if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr, &si, &pi)) return false;
         DWORD rc = 1;
-        if (WaitForSingleObject(pi.hProcess, 300000) == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &rc); else TerminateProcess(pi.hProcess, 1);
+        if (WaitForSingleObject(pi.hProcess, ms) == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &rc); else TerminateProcess(pi.hProcess, 1);
         CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
-        return rc == 0 && FileSize(out) > 0;
+        return rc == 0;
+    }
+
+    // A copy of a clip that fits under `bytes` (one at a time: the game comes first).
+    bool Shrink(const std::wstring& in, const std::wstring& out, double bytes) {
+        static std::mutex one; std::lock_guard<std::mutex> l(one);
+        return Helper(L"--shrink \"" + in + L"\" \"" + out + L"\" " + std::to_wstring((long long)bytes), 300000) && FileSize(out) > 0;
     }
 
     // Post a clip (shrunk first if it's over the limit). json: the message so far, without its closing brace.
@@ -346,8 +371,9 @@ struct Bot {
 };
 
 // ---------------------------------------------------------------- replies: every answer is an embed (a card)
-struct Embed { std::wstring author, icon, title, url, desc, thumb, image, footer; std::vector<std::pair<std::wstring, std::wstring>> fields; };
-std::string EmbedJson(const Embed& e) {   // within Discord's limits (256 / 4096 / 1024 characters)
+struct Embed { std::wstring author, icon, title, url, desc, thumb, image, footer; std::string raw; };   // raw: already JSON (from the card helper)
+std::string EmbedJson(const Embed& e) {   // within Discord's limits (256 / 4096 characters)
+    if (!e.raw.empty()) return e.raw;
     auto cut = [](const std::wstring& s, size_t n) { return Jw(s.size() > n ? s.substr(0, n - 1) + L"\u2026" : s); };
     std::string o;
     auto put = [&](const char* k, const std::string& v) { o += (o.empty() ? "\"" : ",\"") + std::string(k) + "\":" + v; };
@@ -358,9 +384,6 @@ std::string EmbedJson(const Embed& e) {   // within Discord's limits (256 / 4096
     if (!e.thumb.empty()) put("thumbnail", "{\"url\":" + Jw(e.thumb) + "}");
     if (!e.image.empty()) put("image", "{\"url\":" + Jw(e.image) + "}");
     if (!e.footer.empty()) put("footer", "{\"text\":" + cut(e.footer, 2048) + "}");
-    std::string f;
-    for (auto& [n, v] : e.fields) f += (f.empty() ? "{\"name\":" : ",{\"name\":") + cut(n, 256) + ",\"value\":" + cut(v.empty() ? L"\u2013" : v, 1024) + ",\"inline\":true}";
-    if (!f.empty()) put("fields", "[" + f + "]");
     return "{" + o + "}";
 }
 std::string Msg(const Embed& e) { return "{\"embeds\":[" + EmbedJson(e) + "],\"allowed_mentions\":{\"parse\":[]}"; }   // without its closing brace
@@ -370,9 +393,9 @@ struct Reply { Embed e; Clip clip; bool priv = false, temp = false; };   // clip
 Reply Say(const std::wstring& t) { Reply r; r.e.desc = t; r.priv = true; return r; }
 std::wstring Failed(const wchar_t* what, int code) { return L"Couldn't reach " + std::wstring(what) + (code ? L" (it answered " + N(code) + L")." : std::wstring(L".")); }
 
-// ---------------------------------------------------------------- Valorant (HenrikDev's API: a free key, pasted in Settings), Roblox, songs
+// ---------------------------------------------------------------- Valorant (HenrikDev's API: a free key, pasted in Settings)
 std::wstring g_valkey;   // the Valorant key, DPAPI-encrypted (under g_sm)
-struct ValStats { int games = 0, wins = 0, losses = 0, k = 0, d = 0, a = 0, score = 0, rounds = 0, dmg = 0, hs = 0, shots = 0; std::map<std::wstring, int> agents; };
+struct ValStats { int games = 0, wins = 0, losses = 0, k = 0, d = 0, a = 0, score = 0, rounds = 0, dmg = 0, hs = 0, shots = 0; };
 struct ValRow { std::wstring map, mode, agent; std::string icon; int won = 0, lost = 0, k = 0, d = 0, a = 0; double acs = -1, hs = -1, start = 0; bool teams = false; };   // acs, hs: -1 = none (deathmatch)
 
 // One match of the player's, counted into st. False: they're not in it.
@@ -392,7 +415,7 @@ bool ValRead(const J& m, const std::string& puuid, ValRow& r, ValStats& st) {
     r.hs = shots > 0 ? s["headshots"].n * 100 / shots : -1;
     r.teams = t.t == J::Obj;
     if (r.teams) { r.won = (int)t["rounds_won"].n; r.lost = (int)t["rounds_lost"].n; if (r.won != r.lost) (r.won > r.lost ? st.wins : st.losses)++; }
-    st.games++; st.k += r.k; st.d += r.d; st.a += r.a; st.agents[r.agent]++;
+    st.games++; st.k += r.k; st.d += r.d; st.a += r.a;
     if (r.acs >= 0) { st.score += (int)s["score"].n; st.rounds += rounds; st.dmg += (int)(*me)["damage_made"].n; }
     if (shots > 0) { st.hs += (int)s["headshots"].n; st.shots += (int)shots; }
     return true;
@@ -411,21 +434,43 @@ std::wstring Ago(double unix) {
     return m < 60 ? N((double)m) + L"m ago" : m < 1440 ? N(m / 60.0) + L"h ago" : N(m / 1440.0) + L"d ago";
 }
 
-// Pictures for the cards (agents, ranks, map banners, player cards, the map list): kept for next time, they're small.
+// Pictures and lists for the cards (agents, heroes, ranks, banners): kept in cache\web for a week, so a card is quick.
 std::string Cached(Bot& b, const std::string& url) {
-    static std::mutex m; static std::map<std::string, std::string> keep;
-    { std::lock_guard<std::mutex> l(m); auto it = keep.find(url); if (it != keep.end()) return it->second; }
+    if (url.empty()) return "";
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : url) { h ^= c; h *= 1099511628211ull; }
+    wchar_t name[24]; swprintf(name, 24, L"%016llx", (unsigned long long)h);
+    std::wstring dir = ExeDir() + L"\\cache\\web\\", file = dir + name;
+    auto fresh = [](const FILETIME& t) {
+        FILETIME now; GetSystemTimeAsFileTime(&now);
+        auto n = [](const FILETIME& f) { return ((int64_t)f.dwHighDateTime << 32) | f.dwLowDateTime; };
+        return n(now) - n(t) < 7 * 864000000000LL;
+    };
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &a) && a.nFileSizeLow && fresh(a.ftLastWriteTime)) return ReadAll(file);
     std::string out;
-    if (url.empty() || b.Web(url, &out) != 200) return "";
-    std::lock_guard<std::mutex> l(m);
-    if (out.size() < 300000 && keep.size() < 100) keep[url] = out;
+    if (b.Web(url, &out) != 200) return "";
+    CreateDirectoryW((ExeDir() + L"\\cache").c_str(), nullptr); CreateDirectoryW(dir.c_str(), nullptr);
+    uint64_t total = 0;
+    std::vector<std::wstring> all;
+    WIN32_FIND_DATAW fd;   // tidy up: a week old goes, and past 60 MB it starts over
+    HANDLE f = FindFirstFileW((dir + L"*").c_str(), &fd);
+    if (f != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            if (!fresh(fd.ftLastWriteTime)) DeleteFileW((dir + fd.cFileName).c_str()); else { all.push_back(dir + fd.cFileName); total += fd.nFileSizeLow; }
+        } while (FindNextFileW(f, &fd));
+        FindClose(f);
+    }
+    if (total > (60u << 20)) for (auto& p : all) DeleteFileW(p.c_str());
+    if (WriteAll(file + L".part", out)) MoveFileExW((file + L".part").c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);
     return out;
 }
 
 constexpr DWRITE_FONT_WEIGHT kReg = DWRITE_FONT_WEIGHT_NORMAL, kSemi = DWRITE_FONT_WEIGHT_SEMI_BOLD, kBold = DWRITE_FONT_WEIGHT_BOLD;
 constexpr DWRITE_TEXT_ALIGNMENT kLeft = DWRITE_TEXT_ALIGNMENT_LEADING, kCenter = DWRITE_TEXT_ALIGNMENT_CENTER, kRight = DWRITE_TEXT_ALIGNMENT_TRAILING;
 
-struct Canvas {   // a picture drawn with Direct2D on the bot's thread, saved as PNG (the Valorant cards)
+struct Canvas {   // a picture drawn with Direct2D, saved as PNG (the cards)
     struct Com { bool on = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)); ~Com() { if (on) CoUninitialize(); } } com;   // first in, last out
     Bot& b; float w, h;
     ComPtr<IWICImagingFactory> wic; ComPtr<ID2D1Factory> d2d; ComPtr<IDWriteFactory> dw; ComPtr<IWICBitmap> bmp; ComPtr<ID2D1RenderTarget> rt; ComPtr<ID2D1SolidColorBrush> br;
@@ -446,24 +491,28 @@ struct Canvas {   // a picture drawn with Direct2D on the bot's thread, saved as
         ComPtr<IDWriteTextFormat> f; ComPtr<IDWriteTextLayout> l; DWRITE_TEXT_METRICS tm{};
         if (FAILED(dw->CreateTextFormat(L"Segoe UI", nullptr, wt, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"en-us", &f)) ||
             FAILED(dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), f.Get(), wd, 200, &l))) return 0;
+        ComPtr<IDWriteInlineObject> dots; DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        dw->CreateEllipsisTrimmingSign(f.Get(), &dots); l->SetTrimming(&trim, dots.Get());   // a long name ends in "..."
         l->SetTextAlignment(al); l->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-        br->SetColor(D2D1::ColorF(rgb)); rt->DrawTextLayout({x, y}, l.Get(), br.Get()); l->GetMetrics(&tm);
+        br->SetColor(D2D1::ColorF(rgb)); rt->DrawTextLayout({x, y}, l.Get(), br.Get(), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT); l->GetMetrics(&tm);
         return tm.widthIncludingTrailingWhitespace;
     }
-    void Pic(const std::string& url, D2D1_RECT_F r, bool cover = false) {   // cover: crop to fill r
+    void Pic(const std::string& url, D2D1_RECT_F r, bool cover = false) {   // fitted into r, or cropped to fill it
         std::string bytes = Cached(b, url);
-        ComPtr<IStream> st; ComPtr<IWICBitmapDecoder> dec; ComPtr<IWICBitmapFrameDecode> fr; ComPtr<IWICFormatConverter> cv; ComPtr<ID2D1Bitmap> bm;
+        ComPtr<IStream> st; ComPtr<IWICBitmapDecoder> dec; ComPtr<IWICBitmapFrameDecode> fr; ComPtr<IWICFormatConverter> cv; ComPtr<IWICBitmapScaler> sc; ComPtr<ID2D1Bitmap> bm;
+        UINT pw = 0, ph = 0;
         if (bytes.empty()) return;
         st.Attach(SHCreateMemStream((const BYTE*)bytes.data(), (UINT)bytes.size()));
-        if (!st || FAILED(wic->CreateDecoderFromStream(st.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &dec)) || FAILED(dec->GetFrame(0, &fr)) ||
-            FAILED(wic->CreateFormatConverter(&cv)) || FAILED(cv->Initialize(fr.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeMedianCut)) ||
-            FAILED(rt->CreateBitmapFromWicBitmap(cv.Get(), nullptr, &bm))) return;
-        D2D1_SIZE_F z = bm->GetSize();
-        D2D1_RECT_F src{0, 0, z.width, z.height};
-        float ra = (r.right - r.left) / (r.bottom - r.top);
-        if (cover && z.width / z.height > ra) { src.left = (z.width - z.height * ra) / 2; src.right = z.width - src.left; }
-        else if (cover) { src.top = (z.height - z.width / ra) / 2; src.bottom = z.height - src.top; }
-        rt->DrawBitmap(bm.Get(), r, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &src);
+        if (!st || FAILED(wic->CreateDecoderFromStream(st.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &dec)) || FAILED(dec->GetFrame(0, &fr)) || FAILED(fr->GetSize(&pw, &ph)) || !pw || !ph ||
+            FAILED(wic->CreateFormatConverter(&cv)) || FAILED(cv->Initialize(fr.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeMedianCut))) return;
+        float rw = r.right - r.left, rh = r.bottom - r.top, k = cover ? std::max(rw / pw, rh / ph) : std::min(rw / pw, rh / ph), dw_ = pw * k, dh = ph * k;
+        IWICBitmapSource* src = cv.Get();
+        if (k < 1 && SUCCEEDED(wic->CreateBitmapScaler(&sc)) && SUCCEEDED(sc->Initialize(cv.Get(), std::max(1u, (UINT)dw_), std::max(1u, (UINT)dh), WICBitmapInterpolationModeFant))) src = sc.Get();   // smooth when it gets smaller
+        if (FAILED(rt->CreateBitmapFromWicBitmap(src, nullptr, &bm))) return;
+        float x = r.left + (rw - dw_) / 2, y = r.top + (rh - dh) / 2;
+        rt->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_ALIASED);
+        rt->DrawBitmap(bm.Get(), D2D1_RECT_F{x, y, x + dw_, y + dh});
+        rt->PopAxisAlignedClip();
     }
     void Banner(const std::string& url, float bh) {   // a picture across the top, faded into the background
         Pic(url, {0, 0, w, bh}, true);
@@ -481,8 +530,109 @@ struct Canvas {   // a picture drawn with Direct2D on the bot's thread, saved as
     }
 };
 
-// ",val match": the match as a picture like the game's scoreboard (map banner, result, both teams by score), saved as a
-// PNG. *summary: the same in two lines of text for the embed. False: no picture (the summary may still be there).
+// A match as a picture like the game's scoreboard: banner, result, both teams by score.
+struct Seat { std::wstring name, tag, sub, v[5]; std::string icon, rank; bool me = false, mvp = false; };
+struct Board { std::string banner; std::wstring result, line, score, side[2], note[2]; const wchar_t* labels[5]; std::vector<Seat> seats[2]; };
+bool DrawBoard(Bot& b, const Board& d, const std::wstring& png) {
+    const float Wd = 880, cols[] = {486, 586, 668, 743, 820};
+    float H = 194, nx0 = 94;
+    for (auto& v : d.seats) { if (!v.empty()) H += 44 + v.size() * 57 + 18; for (auto& x : v) if (!x.rank.empty()) nx0 = 120; }
+    Canvas c(b, Wd, H);
+    if (!c.ok) return false;
+    c.Banner(d.banner, 172);
+    c.Text(d.result, 44, kBold, 32, 36, 0xffffff);
+    c.Text(d.line, 15, kReg, 34, 104, 0xb8b8c0, 600);
+    c.Text(d.score, 56, kBold, Wd - 432, 34, 0xffffff, 400, kRight);
+    float y = 194;
+    for (int t = 0; t < 2; t++) {
+        if (d.seats[t].empty()) continue;
+        c.Fill({30, y + 8, 33, y + 30}, t ? 0xe5484d : 0xf2f2f2);
+        float tw = c.Text(d.side[t], 19, kSemi, 44, y + 5, 0xffffff);
+        c.Text(d.note[t], 12, kReg, 54 + tw, y + 12, 0x8a8a94);
+        for (int k = 0; k < 5; k++) c.Text(d.labels[k], 11, kSemi, cols[k] - 50, y + 13, 0x8a8a94, 100, kCenter);
+        y += 44;
+        for (auto& x : d.seats[t]) {
+            c.Fill({30, y, Wd - 30, y + 52}, x.me ? 0x27272d : 0x18181c, 8);
+            if (x.me) c.Fill({30, y + 8, 33, y + 44}, 0xf2f2f2);
+            c.Pic(x.icon, {42, y + 7, 80, y + 45});
+            c.Pic(x.rank, {88, y + 15, 110, y + 37});
+            float nx = nx0 + c.Text(x.name, 15, kSemi, nx0, y + 6, 0xffffff, 260);
+            if (!x.tag.empty()) nx += c.Text(L" " + x.tag, 12, kReg, nx, y + 9, 0x8a8a94, 120);
+            if (x.mvp) {
+                c.Fill({nx + 6, y + 10, nx + 40, y + 25}, 0xffffff, 3);
+                c.Text(L"MVP", 10, kBold, nx + 6, y + 10, 0x000000, 34, kCenter);
+            }
+            c.Text(x.sub, 12, kReg, nx0, y + 28, 0x8a8a94, 300);
+            for (int k = 0; k < 5; k++) c.Text(x.v[k], 18, kSemi, cols[k] - 60, y + 14, 0xf2f2f2, 120, kCenter);
+            y += 57;
+        }
+        y += 18;
+    }
+    return c.Save(png);
+}
+
+// A player as a picture: name, rank and banner on top, then big numbers (a profile) and rows (the last matches, or the
+// agents and heroes they play most).
+constexpr UINT32 kWin = 0x5fd38d, kLoss = 0xe5484d, kGrey = 0x8a8a94;
+struct Tile { std::wstring label, value, sub; };
+struct Line { UINT32 tone; std::string icon; std::wstring title, sub, mid, v[4], right; };
+struct Sheet { std::string banner, rank; std::wstring name, tag, line, line2, heading; std::vector<Tile> tiles; const wchar_t* labels[4]; std::vector<Line> rows; };
+bool DrawSheet(Bot& b, const Sheet& s, const std::wstring& png) {
+    const float Wd = 880, cols[] = {470, 560, 640, 715}, tw = (Wd - 60 - 3 * 10) / 4;
+    float tiles = s.tiles.empty() ? 0 : (float)((s.tiles.size() + 3) / 4) * 92 + 14;
+    Canvas c(b, Wd, 146 + tiles + (s.rows.empty() ? 0 : 16 + s.rows.size() * 64.f) + 14);
+    if (!c.ok) return false;
+    c.Banner(s.banner, 132);
+    float nw = c.Text(s.name, 30, kBold, 32, 22, 0xffffff, 560);
+    c.Text(s.tag, 20, kReg, 38 + nw, 32, 0xb8b8c0, 160);
+    c.Text(s.line, 15, kReg, 34, 68, 0xd0d0d6, 600);
+    c.Text(s.line2, 13, kReg, 34, 92, 0x9a9aa4, 600);
+    c.Pic(s.rank, {Wd - 114, 22, Wd - 32, 104});
+    for (size_t i = 0; i < s.tiles.size(); i++) {
+        float x = 30 + (i % 4) * (tw + 10), y = 146 + (i / 4) * 92.f;
+        c.Fill({x, y, x + tw, y + 82}, 0x18181c, 8);
+        c.Text(s.tiles[i].label, 11, kSemi, x + 14, y + 10, kGrey, tw - 20);
+        c.Text(s.tiles[i].value, 23, kBold, x + 14, y + 25, 0xffffff, tw - 20);
+        c.Text(s.tiles[i].sub, 12, kReg, x + 14, y + 57, 0x9a9aa4, tw - 20);
+    }
+    float y = 140 + tiles;
+    if (!s.rows.empty()) {
+        c.Text(s.heading, 13, kSemi, 32, y - 2, 0xd0d0d6);
+        for (int k = 0; k < 4; k++) c.Text(s.labels[k], 11, kSemi, cols[k] - 50, y, kGrey, 100, kCenter);
+    }
+    y += 22;
+    for (auto& r : s.rows) {
+        c.Fill({30, y, Wd - 30, y + 58}, 0x18181c, 8);
+        c.Fill({30, y + 9, 34, y + 49}, r.tone);
+        c.Pic(r.icon, {46, y + 9, 86, y + 49});
+        c.Text(r.title, 16, kSemi, 100, y + 9, r.tone == kGrey ? 0xffffff : r.tone, 220);
+        c.Text(r.sub, 12, kReg, 100, y + 33, kGrey, r.mid.empty() ? 300 : 220);
+        c.Text(r.mid, 20, kBold, 320, y + 15, 0xffffff, 100, kCenter);
+        for (int k = 0; k < 4; k++) c.Text(r.v[k], 18, kSemi, cols[k] - 60, y + 16, 0xf2f2f2, 120, kCenter);
+        c.Text(r.right, 13, kReg, Wd - 194, y + 20, kGrey, 150, kRight);
+        y += 64;
+    }
+    return c.Save(png);
+}
+std::wstring Plain(const Sheet& s) {   // the same as text, for when there's no picture
+    std::wstring o;
+    for (auto& t : s.tiles) o += L"**" + t.label + L"** " + t.value + (t.sub.empty() ? L"" : L" (" + t.sub + L")") + L"\n";
+    for (auto& r : s.rows) o += L"**" + r.title + L"** \u00b7 " + r.sub + L" \u00b7 " + r.v[0] + L" \u00b7 " + r.right + L"\n";
+    return o;
+}
+// The agents or heroes someone plays most: the top three as rows.
+struct Tally { std::wstring name; std::string icon; int n = 0, w = 0, l = 0; double k = 0, d = 0, a = 0, x = 0, y = 0; };   // x / y: the last column
+std::wstring Pct(double part, double all) { return all > 0 ? N(std::round(part * 100 / all)) + L"%" : L"\u2013"; }
+void Most(Sheet& s, std::vector<Tally> v, const wchar_t* last) {
+    std::stable_sort(v.begin(), v.end(), [](auto& p, auto& q) { return p.n > q.n; });
+    if (v.size() > 3) v.resize(3);
+    s.heading = L"Most played"; s.labels[0] = L"Matches"; s.labels[1] = L"Win rate"; s.labels[2] = L"KDA"; s.labels[3] = last;
+    for (auto& t : v)
+        s.rows.push_back({kGrey, t.icon, t.name, F(t.k / t.n, 1) + L" / " + F(t.d / t.n, 1) + L" / " + F(t.a / t.n, 1) + L" a match", L"",
+                          {N(t.n), Pct(t.w, t.w + t.l), F((t.k + t.a) / std::max(1.0, t.d), 2), Num(t.y > 0 ? t.x / t.y : -1)}, L""});
+}
+
+// ",val match": the last match. *summary: the same in two lines of text for the embed. False: no picture (the summary may still be there).
 bool MatchCard(Bot& b, const J& m, const std::string& puuid, const std::wstring& png, std::wstring* summary) {
     struct P { std::wstring name, tag, agent, sub; std::string team, icon, rank; double score, acs, k, d, a, adr, hs; bool me; };
     const J& meta = m["metadata"];
@@ -522,83 +672,27 @@ bool MatchCard(Bot& b, const J& m, const std::string& puuid, const std::wstring&
                L"**" + (me.acs >= 0 ? L" \u00b7 " + N(me.acs) + L" ACS \u00b7 " + N(me.adr) + L" ADR" : L"") + (me.hs >= 0 ? L" \u00b7 " + N(me.hs) + L"% HS" : L"") +
                L" \u00b7 #" + N((double)place) + L" of " + N((double)all.size());
 
-    const float Wd = 880, cols[] = {486, 586, 668, 743, 820};
-    float H = 194;
-    for (auto& v : side) if (!v.empty()) H += 44 + v.size() * 57 + 18;
-    Canvas c(b, Wd, H);
-    if (!c.ok) return false;
+    Board d;
     J maps = ParseJson(Cached(b, "https://valorant-api.com/v1/maps"));
-    std::string banner;
-    for (auto& mp : maps["data"].a) if (_stricmp(mp["displayName"].s.c_str(), meta["map"].s.c_str()) == 0) banner = mp["listViewIcon"].s;
-    c.Banner(banner, 172);
-    c.Text(result, 44, kBold, 32, 36, 0xffffff);
-    c.Text(line + L" \u00b7 " + Ago(meta["game_start"].n + len), 15, kReg, 34, 104, 0xb8b8c0, 600);
-    if (teams) c.Text(score, 56, kBold, Wd - 432, 34, 0xffffff, 400, kRight);
+    for (auto& mp : maps["data"].a) if (_stricmp(mp["displayName"].s.c_str(), meta["map"].s.c_str()) == 0) d.banner = mp["listViewIcon"].s;
+    d.result = result; d.line = line + L" \u00b7 " + Ago(meta["game_start"].n + len);
+    d.side[0] = teams ? L"Your team" : L"Players"; d.side[1] = L"Enemy team";
+    if (teams) { d.score = score; d.note[0] = N(won) + L" rounds"; d.note[1] = N(lost) + L" rounds"; }
     const wchar_t* labels[] = {L"ACS", L"K / D / A", L"K/D", L"ADR", L"HS%"};
-    float y = 194;
+    std::copy(labels, labels + 5, d.labels);
     bool mvp = false;
-    for (int t = 0; t < 2; t++) {
-        if (side[t].empty()) continue;
-        c.Fill({30, y + 8, 33, y + 30}, t ? 0xe5484d : 0xf2f2f2);
-        float tw = c.Text(!teams ? L"Players" : t ? L"Enemy team" : L"Your team", 19, kSemi, 44, y + 5, 0xffffff);
-        if (teams) c.Text(N(t ? lost : won) + L" rounds", 12, kReg, 54 + tw, y + 12, 0x8a8a94);
-        for (int k = 0; k < 5; k++) c.Text(labels[k], 11, kSemi, cols[k] - 50, y + 13, 0x8a8a94, 100, kCenter);
-        y += 44;
+    for (int t = 0; t < 2; t++)
         for (auto& x : side[t]) {
-            c.Fill({30, y, Wd - 30, y + 52}, x.me ? 0x27272d : 0x18181c, 8);
-            if (x.me) c.Fill({30, y + 8, 33, y + 44}, 0xf2f2f2);
-            c.Pic(x.icon, {42, y + 7, 80, y + 45});
-            c.Pic(x.rank, {88, y + 15, 110, y + 37});
-            float nx = 120 + c.Text(x.name, 15, kSemi, 120, y + 6, 0xffffff, 260);
-            nx += c.Text(L" " + x.tag, 12, kReg, nx, y + 9, 0x8a8a94, 120);
-            if (!mvp && x.score == all[0].score) {   // the top score of the match
-                mvp = true;
-                c.Fill({nx + 6, y + 10, nx + 40, y + 25}, 0xffffff, 3);
-                c.Text(L"MVP", 10, kBold, nx + 6, y + 10, 0x000000, 34, kCenter);
-            }
-            c.Text(x.sub, 12, kReg, 120, y + 28, 0x8a8a94, 300);
-            std::wstring v[] = {Num(x.acs), N(x.k) + L" / " + N(x.d) + L" / " + N(x.a), F(x.k / std::max(1.0, x.d), 2), Num(x.adr), Num(x.hs, L"%")};
-            for (int k = 0; k < 5; k++) c.Text(v[k], 18, kSemi, cols[k] - 60, y + 14, 0xf2f2f2, 120, kCenter);
-            y += 57;
+            bool top = !mvp && x.score == all[0].score;   // the top score of the match
+            mvp |= top;
+            d.seats[t].push_back({x.name, x.tag, x.sub, {Num(x.acs), N(x.k) + L" / " + N(x.d) + L" / " + N(x.a), F(x.k / std::max(1.0, x.d), 2), Num(x.adr), Num(x.hs, L"%")}, x.icon, x.rank, x.me, top});
         }
-        y += 18;
-    }
-    return c.Save(png);
-}
-
-// ",val name#tag": the last matches as a picture, a row each (result, score, agent, K/D/A, K/D, ACS, HS%, when).
-bool HistoryCard(Bot& b, const J& acc, const std::wstring& rank, const std::string& rank_icon, const std::vector<ValRow>& rows, const ValStats& st, const std::wstring& png) {
-    const float Wd = 880, cols[] = {470, 560, 640, 715};
-    Canvas c(b, Wd, 162 + rows.size() * 64.f + 14);
-    if (!c.ok) return false;
-    c.Banner(acc["card"]["wide"].s, 132);
-    float nw = c.Text(W(acc["name"].s), 30, kBold, 32, 22, 0xffffff, 560);
-    c.Text(L"#" + W(acc["tag"].s), 20, kReg, 38 + nw, 32, 0xb8b8c0, 200);
-    c.Text(L"Level " + N(acc["account_level"].n) + L" \u00b7 " + rank, 15, kReg, 34, 68, 0xd0d0d6, 600);
-    c.Text(L"Last " + N((double)rows.size()) + L" matches \u00b7 " + N(st.wins) + L"W " + N(st.losses) + L"L", 13, kReg, 34, 92, 0x9a9aa4, 600);
-    c.Pic(rank_icon, {Wd - 104, 26, Wd - 32, 98});
-    const wchar_t* labels[] = {L"K / D / A", L"K/D", L"ACS", L"HS%"};
-    for (int k = 0; k < 4; k++) c.Text(labels[k], 11, kSemi, cols[k] - 50, 140, 0x8a8a94, 100, kCenter);
-    float y = 162;
-    for (auto& r : rows) {
-        UINT32 tone = !r.teams || r.won == r.lost ? 0x8a8a94 : r.won > r.lost ? 0x5fd38d : 0xe5484d;
-        c.Fill({30, y, Wd - 30, y + 58}, 0x18181c, 8);
-        c.Fill({30, y + 9, 34, y + 49}, tone);
-        c.Pic(r.icon, {46, y + 9, 86, y + 49});
-        c.Text(!r.teams ? r.mode : r.won > r.lost ? L"Victory" : r.won < r.lost ? L"Defeat" : L"Draw", 16, kSemi, 100, y + 9, tone == 0x8a8a94 ? 0xffffff : tone, 220);
-        c.Text(r.map + (r.teams ? L" \u00b7 " + r.mode : L"") + L" \u00b7 " + r.agent, 12, kReg, 100, y + 33, 0x8a8a94, 220);
-        if (r.teams) c.Text(N(r.won) + L" \u2013 " + N(r.lost), 20, kBold, 320, y + 15, 0xffffff, 100, kCenter);
-        std::wstring v[] = {N(r.k) + L" / " + N(r.d) + L" / " + N(r.a), F(r.k / std::max(1.0, (double)r.d), 2), Num(r.acs), Num(r.hs, L"%")};
-        for (int k = 0; k < 4; k++) c.Text(v[k], 18, kSemi, cols[k] - 60, y + 16, 0xf2f2f2, 120, kCenter);
-        c.Text(Ago(r.start), 13, kReg, Wd - 194, y + 20, 0x8a8a94, 150, kRight);
-        y += 64;
-    }
-    return c.Save(png);
+    return DrawBoard(b, d, png);
 }
 
 // ",val name#tag": the last 10 matches. ",val profile name#tag": rank, peak, win rate, KDA and the rest over those matches.
-// ",val match name#tag": the last match as a scoreboard picture.
-Reply Val(Bot& b, const std::wstring& arg, bool slash) {
+// ",val match name#tag": the last match as a scoreboard. All as a picture saved to png (runs in the --card helper).
+Reply Val(Bot& b, const std::wstring& arg, bool slash, const std::wstring& png) {
     std::wstring name, tag, view;
     if (!BotValId(arg, &name, &tag, &view))
         return Say(slash ? L"Type the Riot ID with its tag, like `name#1234`" : L"Type the Riot ID with its tag: `,val name#1234`, `,val profile name#1234` or `,val match name#1234`");
@@ -628,49 +722,239 @@ Reply Val(Bot& b, const std::wstring& arg, bool slash) {
     r.e.author = W(a["name"].s) + L"#" + W(a["tag"].s) + L" \u00b7 Level " + N(a["account_level"].n);
     r.e.icon = W(a["card"]["small"].s);
     r.e.thumb = W(cur["images"]["small"].s);
+    const wchar_t* pic = L"attachment://card.png";
     if (view == L"match") {
-        std::wstring sum, png = TempFile(L".png");
-        bool card = !ms["data"].a.empty() && MatchCard(b, ms["data"].a[0], a["puuid"].s, png, &sum);
+        std::wstring sum;
+        if (!ms["data"].a.empty() && MatchCard(b, ms["data"].a[0], a["puuid"].s, png, &sum)) r.e.image = pic;
         r.e.desc = (sum.empty() ? L"No recent matches." : sum) + L"\nRank **" + tier + L"**" + rr;
         r.e.thumb.clear();   // the picture says it all
-        if (card) { r.clip.path = png; r.clip.name = L"match"; r.temp = true; r.e.image = L"attachment://match.png"; }
-        else DeleteFileW(png.c_str());
         return r;
     }
+    Sheet s;
+    s.banner = a["card"]["wide"].s; s.rank = cur["images"]["small"].s;
+    s.name = W(a["name"].s); s.tag = L"#" + W(a["tag"].s);
+    s.line = L"Level " + N(a["account_level"].n) + L" \u00b7 " + tier + rr;
+    std::wstring wl = N(st.wins) + L"W " + N(st.losses) + L"L";
+    s.line2 = L"Last " + N(st.games) + L" matches" + (view.empty() ? L" \u00b7 " + wl : L"");
     if (view.empty()) {
-        std::wstring png = TempFile(L".png");
-        r.e.desc = L"Rank **" + tier + L"**" + rr + (st.games ? L" \u00b7 " + N(st.wins) + L"W " + N(st.losses) + L"L in the last " + N(st.games) : L"");
-        if (!rows.empty() && HistoryCard(b, a, tier + rr, cur["images"]["small"].s, rows, st, png)) {
-            r.clip.path = png; r.clip.name = L"history"; r.temp = true; r.e.image = L"attachment://history.png"; r.e.thumb.clear();
-        } else {
-            DeleteFileW(png.c_str());
-            r.e.desc += L"\n\n" + (lines.empty() ? std::wstring(L"No recent matches.") : lines);
+        r.e.desc = L"Rank **" + tier + L"**" + rr + (st.games ? L" \u00b7 " + wl + L" in the last " + N(st.games) : L"");
+        const wchar_t* labels[] = {L"K / D / A", L"K/D", L"ACS", L"HS%"};
+        std::copy(labels, labels + 4, s.labels);
+        for (auto& x : rows) {
+            UINT32 tone = !x.teams || x.won == x.lost ? kGrey : x.won > x.lost ? kWin : kLoss;
+            s.rows.push_back({tone, x.icon, !x.teams ? x.mode : x.won > x.lost ? L"Victory" : x.won < x.lost ? L"Defeat" : L"Draw", x.map + (x.teams ? L" \u00b7 " + x.mode : L"") + L" \u00b7 " + x.agent,
+                              x.teams ? N(x.won) + L" \u2013 " + N(x.lost) : L"", {N(x.k) + L" / " + N(x.d) + L" / " + N(x.a), F(x.k / std::max(1.0, (double)x.d), 2), Num(x.acs), Num(x.hs, L"%")}, Ago(x.start)});
         }
+        if (!rows.empty() && DrawSheet(b, s, png)) { r.e.image = pic; r.e.thumb.clear(); }
+        else r.e.desc += L"\n\n" + (lines.empty() ? std::wstring(L"No recent matches.") : lines);
         return r;
     }
-    auto f = [&](const wchar_t* n, const std::wstring& v) { r.e.fields.push_back({n, v}); };
     const J& peak = mmr["data"]["highest_rank"];
     std::wstring region = W(a["region"].s);
     for (auto& ch : region) ch = towupper(ch);
-    f(L"Rank", tier + rr);
-    f(L"Peak", W(peak["patched_tier"].s) + (peak["season"].s.empty() ? L"" : L" (" + W(peak["season"].s) + L")"));
-    f(L"Region", region);
-    if (st.games) {
-        double g = st.games, rd = std::max(1, st.rounds), d = std::max(1, st.d);
-        auto top = std::max_element(st.agents.begin(), st.agents.end(), [](auto& x, auto& y) { return x.second < y.second; });
-        f(L"Win rate", N(st.wins * 100.0 / std::max(1, st.wins + st.losses)) + L"% (" + N(st.wins) + L"W " + N(st.losses) + L"L)");
-        f(L"KDA", F((st.k + st.a) / d, 2) + L" (" + F(st.k / g, 1) + L" / " + F(st.d / g, 1) + L" / " + F(st.a / g, 1) + L")");
-        f(L"K/D", F(st.k / d, 2));
-        f(L"ACS", Num(st.rounds ? st.score / rd : -1));   // deathmatch-only: none
-        f(L"ADR", Num(st.rounds ? st.dmg / rd : -1));
-        f(L"Headshots", Num(st.shots ? st.hs * 100.0 / st.shots : -1, L"%"));
-        f(L"Main agent", top->first + L" (" + N(top->second) + L" of " + N(st.games) + L")");
+    s.line = L"Level " + N(a["account_level"].n) + (region.empty() ? L"" : L" \u00b7 " + region);
+    double g = std::max(1, st.games), rd = st.rounds, d = std::max(1, st.d);
+    std::wstring top = W(peak["patched_tier"].s);
+    s.tiles = {{L"Rank", tier, rr.empty() ? L"" : rr.substr(3)}, {L"Peak rank", top.empty() ? L"\u2013" : top, W(peak["season"].s)},
+               {L"Win rate", Pct(st.wins, st.wins + st.losses), wl}, {L"KDA", F((st.k + st.a) / d, 2), F(st.k / g, 1) + L" / " + F(st.d / g, 1) + L" / " + F(st.a / g, 1) + L" a match"},
+               {L"K/D", F(st.k / d, 2), L""}, {L"ACS", Num(rd ? st.score / rd : -1), L"combat score a round"}, {L"ADR", Num(rd ? st.dmg / rd : -1), L"damage a round"}, {L"Headshots", Pct(st.hs, st.shots), L""}};
+    std::vector<Tally> agents;
+    for (auto& x : rows) {
+        auto t = std::find_if(agents.begin(), agents.end(), [&](auto& y) { return y.name == x.agent; });
+        if (t == agents.end()) { agents.push_back({x.agent, x.icon}); t = agents.end() - 1; }
+        t->n++; t->k += x.k; t->d += x.d; t->a += x.a;
+        if (x.teams && x.won != x.lost) (x.won > x.lost ? t->w : t->l)++;
+        if (x.acs >= 0) { t->x += x.acs; t->y++; }
     }
-    r.e.image = W(a["card"]["wide"].s);
-    r.e.footer = st.games ? L"Win rate and stats from the last " + N(st.games) + L" matches" : L"No recent matches";
+    Most(s, agents, L"ACS");
+    r.e.author.clear(); r.e.icon.clear();
+    r.e.title = Md(s.name + s.tag);
+    r.e.url = L"https://tracker.gg/valorant/profile/riot/" + W(Url(W(a["name"].s))) + L"%23" + W(Url(W(a["tag"].s))) + L"/overview";
+    r.e.desc = L"[See the full profile on tracker.gg](" + r.e.url + L")";
+    if (DrawSheet(b, s, png)) { r.e.image = pic; r.e.thumb.clear(); } else r.e.desc = Plain(s) + r.e.desc;
     return r;
 }
 
+// ---------------------------------------------------------------- Deadlock (deadlock-api.com: public, no key)
+const std::string kDl = "https://api.deadlock-api.com/v1";
+struct DlMatch { int hero = 0, team = 0, k = 0, d = 0, a = 0, badge = 0, mode = 0, kind = 0; double id = 0, start = 0, secs = 0, souls = 0, hits = 0; bool won = false; };
+std::vector<DlMatch> DlRead(const J& h) {   // a player's match history, newest first
+    std::vector<DlMatch> v;
+    for (auto& m : h.a) {
+        DlMatch x;
+        x.id = m["match_id"].n; x.hero = (int)m["hero_id"].n; x.team = (int)m["player_team"].n; x.k = (int)m["player_kills"].n; x.d = (int)m["player_deaths"].n; x.a = (int)m["player_assists"].n;
+        x.badge = (int)m["ranked_display_badge"].n; x.mode = (int)m["game_mode"].n; x.kind = (int)m["match_mode"].n;
+        x.start = m["start_time"].n; x.secs = m["match_duration_s"].n; x.souls = m["net_worth"].n; x.hits = m["last_hits"].n;
+        x.won = m["match_result"].t == J::Num && (int)m["match_result"].n == x.team;   // match_result: the team that won
+        v.push_back(x);
+    }
+    std::stable_sort(v.begin(), v.end(), [](auto& p, auto& q) { return p.start > q.start; });
+    return v;
+}
+std::wstring DlMode(int mode, int kind) {
+    return mode == 4 ? L"Street Brawl" : kind == 4 ? L"Ranked" : kind == 2 ? L"Private" : kind == 3 ? L"Bots" : kind == 7 ? L"Hero Labs" : L"Standard";
+}
+std::wstring Souls(double v) { return v < 1000 ? N(v) : F(v / 1000, 1) + L"k"; }
+Line DlLine(const DlMatch& m, const std::wstring& hero, const std::string& icon) {
+    return {m.won ? kWin : kLoss, icon, m.won ? L"Victory" : L"Defeat", hero + L" \u00b7 " + DlMode(m.mode, m.kind), Dur(m.secs),
+            {N(m.k) + L" / " + N(m.d) + L" / " + N(m.a), F((m.k + m.a) / std::max(1.0, (double)m.d), 2), Souls(m.souls), Num(m.secs > 0 ? m.souls * 60 / m.secs : -1)}, Ago(m.start)};
+}
+struct Heroes {   // names and pictures by hero id
+    J all;
+    explicit Heroes(Bot& b) : all(ParseJson(Cached(b, kDl + "/assets/heroes?only_active=true"))) {}
+    const J& operator[](int id) const { for (auto& h : all.a) if ((int)h["id"].n == id) return h; return J::None(); }
+    std::wstring Name(int id) const { auto& n = (*this)[id]["name"].s; return n.empty() ? L"Hero " + N(id) : W(n); }
+    std::string Pic(int id, const char* k = "icon_image_small") const { return (*this)[id]["images"][k].s; }
+};
+std::wstring DlRank(const J& ranks, int badge) {   // 116 -> "Eternus 6"
+    if (badge >= 10) for (auto& r : ranks.a) if ((int)r["tier"].n == badge / 10) return W(r["name"].s) + L" " + N(badge % 10);
+    return L"Unranked";
+}
+
+// ",dl match": both teams of a match, like ,val match. *text: the result in a line for the embed.
+bool DlMatchCard(Bot& b, const DlMatch& mine, const std::string& id, const Heroes& heroes, const J& ranks, const std::wstring& png, std::wstring* text) {
+    std::string out, ids;
+    char mid[24]; snprintf(mid, 24, "%.0f", mine.id);
+    if (b.Web(kDl + "/matches/" + mid + "/metadata", &out) != 200) return false;
+    J doc = ParseJson(out, true);
+    const J& m = doc["match_info"];
+    std::vector<const J*> all;
+    for (auto& p : m["players"].a) { all.push_back(&p); ids += (ids.empty() ? "" : ",") + std::to_string((long long)p["account_id"].n); }
+    if (all.empty()) return false;
+    std::map<std::string, std::wstring> names;
+    if (b.Web(kDl + "/players/steam?account_ids=" + ids, &out) == 200) for (auto& p : ParseJson(out, true).a) names[std::to_string((long long)p["account_id"].n)] = W(p["personaname"].s);
+    std::stable_sort(all.begin(), all.end(), [](auto x, auto y) { return (*x)["net_worth"].n > (*y)["net_worth"].n; });
+    Board d;
+    d.banner = heroes.Pic(mine.hero, "background_image");
+    d.result = mine.won ? L"Victory" : L"Defeat";
+    d.line = DlMode(mine.mode, mine.kind) + L" \u00b7 " + Dur(mine.secs) + L" \u00b7 " + Ago(mine.start + mine.secs);
+    d.side[0] = L"Your team"; d.side[1] = L"Enemy team";
+    const wchar_t* labels[] = {L"Souls", L"K / D / A", L"Damage", L"Objectives", L"Healing"};
+    std::copy(labels, labels + 5, d.labels);
+    double kills[2] = {}, souls[2] = {};
+    for (auto pp : all) {
+        const J &p = *pp, &st = p["stats"].a.empty() ? J::None() : p["stats"].a.back();   // the last one: the end of the match
+        std::string pid = std::to_string((long long)p["account_id"].n);
+        int t = (int)p["team"].n == mine.team ? 0 : 1, hero = (int)p["hero_id"].n, badge = (int)p["player_rank_data"]["initial_display_rank"].n;
+        kills[t] += p["kills"].n; souls[t] += p["net_worth"].n;
+        d.seats[t].push_back({names[pid].empty() ? L"Player" : names[pid], L"", heroes.Name(hero) + (badge ? L" \u00b7 " + DlRank(ranks, badge) : L""),
+                              {Souls(p["net_worth"].n), N(p["kills"].n) + L" / " + N(p["deaths"].n) + L" / " + N(p["assists"].n), Souls(st["player_damage"].n), Souls(st["boss_damage"].n), Souls(st["player_healing"].n)},
+                              heroes.Pic(hero), "", pid == id, (int)p["mvp_rank"].n == 1});
+    }
+    d.score = N(kills[0]) + L" \u2013 " + N(kills[1]);
+    for (int t = 0; t < 2; t++) d.note[t] = Souls(souls[t]) + L" souls";
+    *text = L"**" + d.result + L"** \u00b7 " + d.score + L" \u00b7 " + d.line;
+    return DrawBoard(b, d, png);
+}
+
+// ",dl name": the last 10 matches. ",dl profile name": rank, win rate, KDA, most played heroes, and their Statlocker page.
+// ",dl match name": the last match. All as a picture saved to png (runs in the --card helper).
+Reply Deadlock(Bot& b, const std::wstring& arg, bool slash, const std::wstring& png) {
+    std::wstring who, view;
+    if (!BotDlId(arg, &who, &view))
+        return Say(slash ? L"Type a Steam name, a Steam ID or a profile link." : L"Type a Steam name, ID or profile link: `,dl name`, `,dl profile name` or `,dl match name`");
+    std::string out;
+    if (who.rfind(L"id/", 0) == 0) {   // steamcommunity.com/id/name: Steam's own page tells the number
+        b.Web("https://steamcommunity.com/id/" + Url(who.substr(3)) + "?xml=1", &out);
+        size_t p = out.find("<steamID64>");
+        std::wstring nr;
+        if (p == std::string::npos || !BotDlId(W(out.substr(p + 11, 17)), &nr, &view)) return Say(L"No Steam profile called **" + Md(who.substr(3)) + L"**.");
+        BotDlId(arg, &who, &view);   // view again
+        who = nr;
+    }
+    bool number = std::all_of(who.begin(), who.end(), [](wchar_t ch) { return ch >= L'0' && ch <= L'9'; });
+    int code = 0;
+    J found;
+    if (number && who.size() > 5 && (code = b.Web(kDl + "/players/steam?account_ids=" + U8(who), &out)) == 200) found = ParseJson(out, true);
+    for (int any = 0; any < 2 && found.a.empty(); any++)   // by name: people who play now first, then anyone
+        if ((code = b.Web(kDl + "/players/steam-search?limit=10&search_query=" + Url(who) + (any ? "&min_matches_played_last_30d=0" : ""), &out)) == 200) found = ParseJson(out, true);
+    if (found.a.empty()) return Say(code == 200 || code == 404 ? L"No Deadlock player called **" + Md(who) + L"**. A Steam profile link always works." : Failed(L"the Deadlock stats service", code));
+    const J* pl = &found.a[0];
+    for (auto& p : found.a) if (Low(W(p["personaname"].s)) == Low(who)) { pl = &p; break; }   // the exact name before a similar one
+    std::string id = std::to_string((long long)(*pl)["account_id"].n);
+    std::wstring name = W((*pl)["personaname"].s);
+    if ((code = b.Web(kDl + "/players/" + id + "/match-history", &out)) != 200) return Say(Failed(L"the Deadlock stats service", code));
+    std::vector<DlMatch> v = DlRead(ParseJson(out));
+    J rank;
+    if (b.Web(kDl + "/players/" + id + "/rank", &out) == 200) rank = ParseJson(out);
+    out = std::string();
+    int badge = (int)rank["badge"].n;
+    Heroes heroes(b);
+    J ranks = ParseJson(Cached(b, kDl + "/assets/ranks"));
+    std::wstring tier = DlRank(ranks, badge);
+    Reply r;
+    r.e.author = name; r.e.icon = W((*pl)["avatarmedium"].s);
+    const wchar_t* pic = L"attachment://card.png";
+    auto tally = [](Tally& t, const DlMatch& m) { t.n++; (m.won ? t.w : t.l)++; t.k += m.k; t.d += m.d; t.a += m.a; t.x += m.souls; t.y += m.secs / 60; };
+    if (view == L"match") {
+        std::wstring text;
+        if (!v.empty() && DlMatchCard(b, v[0], id, heroes, ranks, png, &text)) r.e.image = pic;
+        if (text.empty() && !v.empty()) { Sheet s; s.rows.push_back(DlLine(v[0], heroes.Name(v[0].hero), "")); text = Plain(s) + L"The full scoreboard isn't there yet: it can take a while after a match."; }
+        r.e.desc = (v.empty() ? L"No matches yet." : text) + L"\nRank **" + tier + L"**";
+        return r;
+    }
+    Sheet s;
+    s.name = name;
+    if (badge >= 10) s.rank = kDl + "/assets/ranks/" + std::to_string(badge / 10) + "/" + std::to_string(badge % 10) + "/image";
+    if (view.empty()) {
+        Tally t;
+        for (size_t i = 0; i < v.size() && i < 10; i++) { tally(t, v[i]); s.rows.push_back(DlLine(v[i], heroes.Name(v[i].hero), heroes.Pic(v[i].hero))); }
+        std::wstring wl = N(t.w) + L"W " + N(t.l) + L"L";
+        const wchar_t* labels[] = {L"K / D / A", L"KDA", L"Souls", L"Souls/min"};
+        std::copy(labels, labels + 4, s.labels);
+        if (!v.empty()) s.banner = heroes.Pic(v[0].hero, "background_image");
+        s.line = tier; s.line2 = L"Last " + N(t.n) + L" matches \u00b7 " + wl;
+        r.e.desc = L"Rank **" + tier + L"**" + (t.n ? L" \u00b7 " + wl + L" in the last " + N(t.n) : L"\nNo matches yet.");
+        if (t.n && DrawSheet(b, s, png)) r.e.image = pic; else r.e.desc += L"\n\n" + Plain(s);
+        return r;
+    }
+    Tally all, last;
+    double hits = 0;
+    std::map<int, Tally> by;
+    for (auto& m : v) {
+        if (m.mode != 1 || m.kind == 2 || m.kind == 3) continue;   // real matches: no Street Brawl, private lobbies or bots
+        tally(all, m); hits += m.hits;
+        if (last.n < 20) tally(last, m);
+        Tally& h = by[m.hero];
+        if (!h.n) { h.name = heroes.Name(m.hero); h.icon = heroes.Pic(m.hero); }
+        tally(h, m);
+    }
+    int main = 0;
+    std::vector<Tally> played;
+    for (auto& [hid, t] : by) { played.push_back(t); if (!main || t.n > by[main].n) main = hid; }
+    double g = std::max(1, all.n), d = std::max(1.0, all.d);
+    s.banner = heroes.Pic(main, "background_image");
+    s.line = main ? L"Mains " + heroes.Name(main) : L"No matches yet";
+    s.line2 = v.empty() ? L"" : L"Last match " + Ago(v[0].start + v[0].secs);
+    s.tiles = {{L"Rank", tier, L""}, {L"Win rate", Pct(all.w, all.n), N(all.w) + L"W " + N(all.l) + L"L"}, {L"Last " + N(last.n), Pct(last.w, last.n), N(last.w) + L"W " + N(last.l) + L"L"},
+               {L"Matches", N(all.n), N(all.y / 60) + L" hours"}, {L"KDA", F((all.k + all.a) / d, 2), F(all.k / g, 1) + L" / " + F(all.d / g, 1) + L" / " + F(all.a / g, 1) + L" a match"},
+               {L"K/D", F(all.k / d, 2), L""}, {L"Souls", Num(all.y > 0 ? all.x / all.y : -1), L"a minute"}, {L"Last hits", N(hits / g), L"a match"}};
+    Most(s, played, L"Souls/min");
+    r.e.author.clear(); r.e.icon.clear();
+    r.e.title = Md(name);
+    r.e.url = L"https://statlocker.gg/profile/" + W(id);
+    r.e.desc = L"[See the full profile on Statlocker](" + r.e.url + L")";
+    if (DrawSheet(b, s, png)) r.e.image = pic; else r.e.desc = Plain(s) + r.e.desc;
+    return r;
+}
+
+// ",val" and ",dl", from the recorder: the --card helper looks it up and draws it (CardJob), this posts what it left.
+Reply Card(const BotCmd& c, bool slash) {
+    static std::mutex one; std::lock_guard<std::mutex> l(one);   // one at a time: the game comes first
+    std::wstring base = TempFile(L"");
+    WriteAll(base + L".req", "{\"name\":" + Jw(c.name) + ",\"arg\":" + Jw(c.arg) + ",\"slash\":" + (slash ? "true}" : "false}"));   // in a file: what people type never gets on a command line
+    bool ok = Bot::Helper(L"--card \"" + base + L"\"", 90000);
+    Reply r;
+    r.e.raw = ReadAll(base + L".json");
+    r.clip.path = base + L".png"; r.clip.name = L"card"; r.temp = true;
+    DeleteFileW((base + L".req").c_str()); DeleteFileW((base + L".json").c_str());
+    if (ok && !r.e.raw.empty() && r.e.raw.find("attachment://card.png") != std::string::npos && FileSize(r.clip.path)) return r;
+    DeleteFileW(r.clip.path.c_str());
+    r.clip = {}; r.temp = false;
+    return ok && !r.e.raw.empty() ? r : Say(L"Looking that up took too long. Try again in a minute.");
+}
+
+// ---------------------------------------------------------------- Roblox, songs
 Reply Roblox(Bot& b, const std::wstring& arg) {   // avatar picture and profile link (Roblox's public API, no key)
     std::wstring name;
     for (wchar_t ch : arg) if (iswalnum(ch) || ch == L'_') name += ch;   // usernames are letters, digits and _ (drops quotes and @)
@@ -749,7 +1033,7 @@ void LinkSave(const std::string& user, const std::string& code) {
 // ---------------------------------------------------------------- commands
 Reply Do(Bot& b, const std::string& user, const BotCmd& c, bool slash) {
     std::wstring pre = slash ? L"/" : L",";
-    if (c.name == L"val") return Val(b, c.arg, slash);
+    if (c.name == L"val" || c.name == L"dl") return Card(c, slash);
     if (c.name == L"roblox") return Roblox(b, c.arg);
     if (c.name == L"music") return Music(b, c.arg);
     if (c.name == L"link") {
@@ -761,6 +1045,8 @@ Reply Do(Bot& b, const std::string& user, const BotCmd& c, bool slash) {
         Reply r = Say(L"**Clips**\n`" + pre + L"p name` post a clip (no name: your newest)\n`" + pre + L"list words` find clips, then `" + pre + L"p 2`\n`" + pre +
                       L"game name` your newest clip from a game\n\n**Games**\n`" + pre + (slash ? L"val history" : L"val") + L" name#tag` last 10 Valorant matches\n`" +
                       pre + L"val profile name#tag` rank, win rate, KDA\n`" + pre + L"val match name#tag` scoreboard of the last match\n`" + pre +
+                      (slash ? L"dl history" : L"dl") + L" name` last 10 Deadlock matches (Steam name, ID or profile link)\n`" + pre +
+                      L"dl profile name` rank, win rate, heroes\n`" + pre + L"dl match name` both teams of the last match\n`" + pre +
                       L"roblox name` avatar and profile link\n\n**Music**\n`" + pre + L"music song` a song with a preview to play (no name: a random one)\n\n" +
                       L"**Your own clips**\n`/link code` links your tone deaf, then `/p`, `/list` and `/game` post the clips on your PC");
         r.e.title = L"tone deaf bot";
@@ -828,7 +1114,7 @@ bool ReadInteraction(const J& d, std::string* user, BotCmd* c) {
     *user = d["member"]["user"]["id"].s;
     if (user->empty()) *user = d["user"]["id"].s;
     c->name = W(d["data"]["name"].s); c->arg.clear();
-    std::wstring view;   // /val's subcommand
+    std::wstring view;   // /val's and /dl's subcommand
     for (auto& o : d["data"]["options"].a) {   // one text option, maybe inside a subcommand
         if (o["type"].n == 1) { view = W(o["name"].s); for (auto& s : o["options"].a) c->arg = Trim(W(s["value"].s)); }
         else c->arg = Trim(W(o["value"].s));
@@ -856,7 +1142,7 @@ std::string Choices(const J& d) {   // autocomplete: clips (or games) as the use
     return o + "]";
 }
 
-bool Slow(const BotCmd& c) { return c.name == L"val" || c.name == L"roblox" || c.name == L"music"; }   // asks other sites: can take a few seconds
+bool Slow(const BotCmd& c) { return c.name == L"val" || c.name == L"dl" || c.name == L"roblox" || c.name == L"music"; }   // asks other sites: can take a few seconds
 bool OwnerOnly(const BotCmd& c) { return c.name == L"p" || c.name == L"list" || c.name == L"game"; }      // posts this PC's clips: the owner only
 
 // A friend's /p, passed to their tone deaf through ntfy.sh (not stored there: "Cache: no"). Their PC answers the
@@ -925,14 +1211,14 @@ void OnInteraction(std::shared_ptr<Bot> b, J d) {
     BotCmd c;
     if (!ReadInteraction(d, &user, &c)) return;
     int type = (int)d["type"].n;
-    bool ok = !OwnerOnly(c) || b->Allowed(user), slow = Slow(c);   // /val, /roblox, /music, /cmds, /link: anyone
+    bool ok = !OwnerOnly(c) || b->Allowed(user), slow = Slow(c);   // /val, /dl, /roblox, /music, /cmds, /link: anyone
     if (type == 4) { b->Rest("POST", cb, "{\"type\":8,\"data\":{\"choices\":" + (ok ? Choices(d) : std::string("[]")) + "}}"); return; }
     if (type != 2) return;
     if (!ok) {   // someone else's /p: their own tone deaf posts it, if they've linked it
         std::string code = LinkOf(user);
         if (code.empty()) {
             b->Rest("POST", cb, "{\"type\":4,\"data\":" + Msg(Say(L"Your clips are on your PC. Install tone deaf, turn on \"Post my clips with the tone deaf bot\" "
-                L"(Settings > Discord), then type `/link` with the code it shows. /val, /roblox and /music work for everyone.").e) + ",\"flags\":64}}");
+                L"(Settings > Discord), then type `/link` with the code it shows. /val, /dl, /roblox and /music work for everyone.").e) + ",\"flags\":64}}");
             return;
         }
         b->Rest("POST", cb, "{\"type\":5}");
@@ -969,14 +1255,16 @@ std::string Commands() {   // the / commands: in servers, the bot's DMs and grou
     auto opt = [](const char* n, const char* d, bool req, bool ac = true) {
         return std::string("{\"type\":3,\"name\":\"") + n + "\",\"description\":\"" + d + "\",\"required\":" + (req ? "true" : "false") + ",\"autocomplete\":" + (ac ? "true" : "false") + "}";
     };
-    auto sub = [&](const char* n, const char* d) {   // /val history, /val profile, /val match: their own entries in Discord's list
-        return std::string("{\"type\":1,\"name\":\"") + n + "\",\"description\":\"" + d + "\",\"options\":[" + opt("player", "Riot ID with its tag, like name#1234", true, false) + "]}";
+    auto sub = [&](const char* n, const char* d, const char* who = "Riot ID with its tag, like name#1234") {   // /val history, /val profile, /val match: their own entries in Discord's list
+        return std::string("{\"type\":1,\"name\":\"") + n + "\",\"description\":\"" + d + "\",\"options\":[" + opt("player", who, true, false) + "]}";
     };
+    const char* steam = "Steam name, Steam ID or profile link";
     auto cmd = [](const char* n, const char* d, const std::string& o) { return std::string("{\"type\":1,\"name\":\"") + n + "\",\"description\":\"" + d + "\",\"integration_types\":[0,1],\"contexts\":[0,1,2],\"options\":[" + o + "]}"; };
     return "[" + cmd("p", "Post one of my clips", opt("clip", "Clip name, or a number from /list", false)) + "," +
            cmd("list", "Find my clips", opt("words", "Words in the clip name", false, false)) + "," +
            cmd("game", "Post my newest clip from a game", opt("game", "Game", true)) + "," +
            cmd("val", "Valorant stats", sub("history", "Last 10 matches") + "," + sub("profile", "Rank, win rate, KDA and more") + "," + sub("match", "Scoreboard of the last match")) + "," +
+           cmd("dl", "Deadlock stats", sub("history", "Last 10 matches", steam) + "," + sub("profile", "Rank, win rate, heroes and more", steam) + "," + sub("match", "Both teams of the last match", steam)) + "," +
            cmd("roblox", "A Roblox avatar and profile link", opt("username", "Roblox username", true, false)) + "," +
            cmd("music", "Find a song with a preview (none: a random one)", opt("song", "Song name", false, false)) + "," +
            cmd("link", "Link your tone deaf, so /p posts the clips on your PC", opt("code", "The code in tone deaf: Settings > Discord", true, false)) + "," +
@@ -1186,19 +1474,58 @@ bool BotReadInteraction(const std::string& json, std::wstring* user, BotCmd* c) 
     return ok;
 }
 
-bool BotValId(const std::wstring& arg, std::wstring* name, std::wstring* tag, std::wstring* view) {   // [profile|match] "name#tag" (quotes optional)
+static std::wstring TakeView(const std::wstring& arg, std::wstring* view) {   // "profile name" -> name, and view = profile
     std::wstring t;
     for (wchar_t ch : arg) if (ch != L'"' && ch != L'\u201c' && ch != L'\u201d') t += ch;
     t = Trim(t);
     view->clear();
     for (std::wstring w : {L"profile", L"match"})
-        if (t.size() > w.size() && t[w.size()] == L' ' && Low(t.substr(0, w.size())) == w) { *view = w; t = Trim(t.substr(w.size())); break; }
+        if (Low(t.substr(0, w.size())) == w && (t.size() == w.size() || t[w.size()] == L' ')) { *view = w; return Trim(t.substr(w.size())); }
+    return t;
+}
+bool BotDlId(const std::wstring& arg, std::wstring* who, std::wstring* view) {   // [profile|match] a Steam name, any kind of Steam ID, or a profile link -> name, account number or "id/custom-link-name"
+    std::wstring t = TakeView(arg, view);
+    if (t.rfind(L"[U:1:", 0) == 0) t = t.substr(5, t.find(L']') - 5);
+    size_t at = std::wstring::npos;
+    for (const wchar_t* k : {L"/profiles/", L"/profile/", L"/id/"}) if (at == std::wstring::npos && (at = t.find(k)) != std::wstring::npos) {
+        bool custom = k[1] == L'i';
+        t = t.substr(at + wcslen(k));
+        t = (custom ? L"id/" : L"") + t.substr(0, t.find_first_of(L"/?# "));
+    }
+    if (t.size() == 17 && t.rfind(L"7656119", 0) == 0 && std::all_of(t.begin(), t.end(), [](wchar_t ch) { return ch >= L'0' && ch <= L'9'; }))   // SteamID64 -> account number
+        t = std::to_wstring(_wcstoui64(t.c_str(), nullptr, 10) - 76561197960265728ull);
+    *who = t;
+    return !t.empty() && t != L"id/" && t.size() <= 64;
+}
+
+bool BotValId(const std::wstring& arg, std::wstring* name, std::wstring* tag, std::wstring* view) {   // [profile|match] "name#tag" (quotes optional)
+    std::wstring t = TakeView(arg, view);
     size_t h = t.rfind(L'#');
     if (h == std::wstring::npos) return false;
     *name = Trim(t.substr(0, h)); *tag = Trim(t.substr(h + 1));
     return !name->empty() && !tag->empty();
 }
 std::wstring BotValLine(const std::string& match_json, const std::string& puuid) { ValStats st; ValRow r; return ValRead(ParseJson(match_json, true), puuid, r, st) ? ValText(r) : L""; }
+
+std::wstring BotDlLine(const std::string& history_json) {
+    auto v = DlRead(ParseJson(history_json));
+    if (v.empty()) return L"";
+    Sheet s; s.rows.push_back(DlLine(v[0], L"Haze", ""));
+    return Plain(s);
+}
+
+// tone-deaf.exe --card <base>: one ",val" or ",dl" (asked in base.req): the answer goes to base.json, its picture to base.png.
+int BotCard(const std::wstring& base, const std::wstring& valorant_key_blob) {
+    J q = ParseJson(ReadAll(base + L".req"));
+    std::wstring name = W(q["name"].s), arg = W(q["arg"].s);
+    g_valkey = valorant_key_blob;
+    Bot b;
+    b.ses = WinHttpOpen(L"tone deaf", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!b.ses || (name != L"val" && name != L"dl")) return 2;
+    Reply r = name == L"val" ? Val(b, arg, q["slash"].b, base + L".png") : Deadlock(b, arg, q["slash"].b, base + L".png");
+    WinHttpCloseHandle(b.ses);
+    return WriteAll(base + L".json", EmbedJson(r.e)) ? 0 : 3;
+}
 
 // ---------------------------------------------------------------- for the updater (src/update.cpp): same HTTPS and JSON code
 int WebGet(const std::string& url, std::string* out) {

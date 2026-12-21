@@ -164,7 +164,7 @@ HRESULT AudioSource::Feed(const int16_t* pcm, UINT32 frames) {
         os->GetSampleTime(&p->pts);
         if (FAILED(os->GetSampleDuration(&p->dur))) p->dur = 1024 * 10000000LL / rate_;
         p->key = true;
-        BYTE* od; DWORD len; HR(ob->Lock(&od, nullptr, &len)); p->data.assign(od, od + len); ob->Unlock();
+        BYTE* od; DWORD len; HR(ob->Lock(&od, nullptr, &len)); hr = track.Put(*p, od, len); ob->Unlock(); HR(hr);
         if (stats) stats->audio_packets++;
         track.Push(std::move(p), ReplayWindow(s_, 3));
     }

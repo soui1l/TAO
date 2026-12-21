@@ -340,6 +340,24 @@ int SelfTest(App& a, const std::wstring& out) {
                          R"("teams":{"red":{"has_won":true,"rounds_won":13,"rounds_lost":6},"blue":{"has_won":false,"rounds_won":6,"rounds_lost":13}}})";
         check(BotValLine(vm, "me").find(L"**13\u20136** Bind \u00b7 Reyna \u00b7 **17/8/3** \u00b7 232 ACS \u00b7 32% HS \u00b7 <t:1766300000:R>") != std::wstring::npos,
               "clip bot: a Valorant match becomes one line (rounds and kills skipped)", 0);
+        auto dl = [&](const wchar_t* in, const wchar_t* w, const wchar_t* v) { return BotDlId(in, &vn, &vp) && vn == w && vp == v; };
+        check(BotParse(L",dl profile Some One", &bc) && bc.name == L"dl" && dl(L"profile Some One", L"Some One", L"profile") && dl(L"76561198060265728", L"100000000", L"") &&
+              dl(L"match https://steamcommunity.com/profiles/76561198060265728/", L"100000000", L"match") && dl(L"https://steamcommunity.com/id/some_name/", L"id/some_name", L"") &&
+              dl(L"[U:1:100000000]", L"100000000", L"") && dl(L"https://statlocker.gg/profile/100000000", L"100000000", L"") && !BotDlId(L" ", &vn, &vp) && !BotDlId(L"profile", &vn, &vp),
+              "clip bot: reads ,dl with a Steam name, ID or profile link", 0);
+        std::string dh = R"([{"match_id":1,"hero_id":13,"start_time":1766200000,"game_mode":1,"match_mode":1,"player_team":0,"player_kills":1,"player_deaths":2,"player_assists":3,"net_worth":900,"match_duration_s":60,"match_result":1},)"
+                         R"({"match_id":2,"hero_id":13,"start_time":1766300000,"game_mode":1,"match_mode":4,"player_team":1,"player_kills":14,"player_deaths":8,"player_assists":30,"net_worth":42600,"match_duration_s":2448,"match_result":1}])";
+        check(BotDlLine(dh).find(L"**Victory** \u00b7 Haze \u00b7 Ranked \u00b7 14 / 8 / 30") == 0, "clip bot: the newest Deadlock match becomes one line", 0);
+        {   // the stats cards come from the helper process, answer in a file (no player given: nothing is looked up)
+            std::wstring base = T + L"tao_selftest_card"; wchar_t me[MAX_PATH]; GetModuleFileNameW(nullptr, me, MAX_PATH);
+            if (FILE* q = _wfopen((base + L".req").c_str(), L"wb")) { fputs("{\"name\":\"dl\",\"arg\":\"\",\"slash\":true}", q); fclose(q); }
+            std::wstring cl = L"\"" + std::wstring(me) + L"\" --card \"" + base + L"\"";
+            STARTUPINFOW cs{sizeof cs}; PROCESS_INFORMATION cp{}; DWORD crc = 99; char ans[256] = {};
+            if (CreateProcessW(nullptr, cl.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &cs, &cp)) { WaitForSingleObject(cp.hProcess, 30000); GetExitCodeProcess(cp.hProcess, &crc); CloseHandle(cp.hProcess); CloseHandle(cp.hThread); }
+            if (FILE* q = _wfopen((base + L".json").c_str(), L"rb")) { fread(ans, 1, sizeof ans - 1, q); fclose(q); }
+            DeleteFileW((base + L".req").c_str()); DeleteFileW((base + L".json").c_str());
+            check(crc == 0 && strstr(ans, "Type a Steam name"), "clip bot: the card helper process answers", crc);
+        }
         check(BotLinkCodeOk(BotNewLinkCode()) && BotNewLinkCode() != BotNewLinkCode() && !BotLinkCodeOk(L"td12"), "clip bot: link codes for friends' tone deaf (/link)", 0);
         std::vector<std::wstring> names = {L"nagi1", L"nagi", L"Roblox Game Client 2", L"3v1", L"bangbangchiken"};
         auto pick = [&](const std::wstring& q) { std::wstring top; int ts = 0; for (auto& n : names) { int s = BotScore(n, q); if (s > ts) { ts = s; top = n; } } return top; };

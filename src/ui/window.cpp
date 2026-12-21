@@ -36,7 +36,9 @@ std::vector<Rect> g_top_controls;   // clickable things in the top strip (the re
 int64_t g_opened_ms = 0;            // when the window opened (startup screen)
 int64_t g_page_t0 = 0;              // when the current page came on screen (page transition, title decode)
 int g_shown_theme = -1;             // the ASCII theme on screen (a change replays the splash, swaps icons)
-bool g_active = true;               // this window's app is in front: ambient animation runs only then
+bool g_active = true;               // this window's app is in front: animation runs only then
+int64_t g_settle_ms = 0;            // just left: running transitions may finish until then, so nothing freezes halfway
+bool g_held = false;                // a slider or colour is being dragged: its value is saved once, when it's let go
 int64_t g_blink_ms = 0;             // the sidebar eye's last blink
 const float kTopH = 48;
 
@@ -103,8 +105,8 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_SIZE: u.Resize(); InvalidateRect(h, nullptr, FALSE); return 0;
     case WM_ACTIVATEAPP:
         g_active = w != 0;
-        if (!w) SetProcessWorkingSetSizeEx(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1, 0);   // back in the game: give the UI's memory back
-        else InvalidateRect(h, nullptr, FALSE);   // back here: the ambient animation picks up again
+        if (!w) { if (!u.down) u.mx = u.my = -1; g_settle_ms = NowMs() + 500; SetTimer(h, 2, 1500, nullptr); }   // back in the game: what's moving may finish, then it's still
+        InvalidateRect(h, nullptr, FALSE);
         break;
     case WM_DPICHANGED: {
         RECT* r = (RECT*)l;
@@ -147,7 +149,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_PAINT: { PAINTSTRUCT ps; BeginPaint(h, &ps); EndPaint(h, &ps); Render(); return 0; }
     case WM_ERASEBKGND: return 1;
-    case WM_TIMER: if (w == 1) { KillTimer(h, 1); InvalidateRect(h, nullptr, FALSE); } return 0;
+    case WM_TIMER:
+        KillTimer(h, w);
+        if (w == 1) InvalidateRect(h, nullptr, FALSE);
+        if (w == 2 && !g_active) SetProcessWorkingSetSizeEx(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1, 0);   // in the background and still: give the UI's memory back
+        return 0;
     case WM_DROPFILES: {  // drop videos/screenshots onto the window: import them into the library (by reference)
         HDROP d = (HDROP)w;
         std::vector<std::wstring> files;
@@ -560,7 +566,7 @@ void Render() {
         if (g_shown_theme >= 0) { g_opened_ms = NowMs(); FreeSplash(); }
         g_shown_theme = a.s.ui_theme; g_logo.Reset(); ApplyWindowIcon(g_shown_theme);
     }
-    if (!g_pending) g_draft = a.s;  // follow changes made elsewhere (tray, hotkeys, game detection)
+    if (!g_pending && !g_held) g_draft = a.s;  // follow changes made elsewhere (tray, hotkeys, game detection)
     bool alive = page::Alive(u);
     ID2D1Bitmap* bgpic = custom && a.s.bg_picture ? BackgroundPicture(u, a.s.bg_image) : nullptr;
     if (bgpic) {   // faint and dimmed
@@ -592,6 +598,7 @@ void Render() {
     if (!hover) DrawSidebar(u, a, side);
     Rect area{kSideRail, 48, u.Width() - kSideRail, u.Height() - 48};   // the top 48 px hold the status pill
     page::Ctx c{u, a, area, g_draft};
+    if (g_held && !u.active) { g_held = false; page::Commit(c); }   // let go
     bool blocked = u.block_input;
     u.block_input = blocked || over_side;   // the open sidebar covers the page: the page mustn't react under it
     static int shown = -1;   // page transition: the new page rises 14 px and fades in
@@ -623,8 +630,12 @@ void Render() {
     u.block_input = pre_block;
     u.EndFrame();
     u.ClearInput();
+    if (!g_wnd) return;
     int ms = u.NextFrameMs();
-    if (ms >= 0 && g_wnd) SetTimer(g_wnd, 1, std::max(1, ms), nullptr);
+    // Another app is in front: no animation. (The mouse over this window, or an export's progress bar, still redraws.)
+    if (!g_active && !SplashActive() && u.mx < 0 && NowMs() > g_settle_ms) ms = EditorBusy() ? std::max(ms, 500) : -1;
+    if (ms >= 0) SetTimer(g_wnd, 1, std::max(1, ms), nullptr);
+    if (!g_active) SetTimer(g_wnd, 2, 1500, nullptr);   // trim once nothing has been drawn for a moment
 }
 
 struct DropSource : IDropSource {
@@ -683,10 +694,13 @@ void OpenMainWindow(int pg) {
     g_draft = TheApp().s;
     ShowWindow(g_wnd, SW_SHOW);
     SetForegroundWindow(g_wnd);
+    DWORD front = 0; GetWindowThreadProcessId(GetForegroundWindow(), &front);
+    g_active = front == GetCurrentProcessId();   // opened behind a game: Windows sends no message about that
     Library::Get().Rescan();
 }
 
 bool MainWindowOpen() { return g_wnd != nullptr; }
+bool MainWindowInFront() { return g_wnd && g_active; }
 void MainWindowRefresh() { if (g_wnd) InvalidateRect(g_wnd, nullptr, FALSE); }
 void MainWindowThumbChanged(const std::wstring& clip) { g_thumbs.erase(clip); g_thumb_miss.erase(clip); }
 void CloseMainWindow() {
@@ -832,6 +846,7 @@ void TitleText(Ui& u, Rect r, const std::wstring& text, Font f, Color c, uint64_
     float b = (now - st.blink) / 240.f, gl = (now - st.glitch) / 280.f;
     if (b > 1) { st.blink = now + 3800 + (now * 7 + (int64_t)(key % 9973)) % 4200; b = -1; }
     if (gl > 1) { st.glitch = now + 2600 + (now * 13 + (int64_t)(key % 9973)) % 5200; gl = -1; }
+    if (!g_active) b = gl = -1;   // still while another app is in front
     float open = b >= 0 ? 1 - std::sin(b * 3.14159f) : 1;
     Rect band{r.x - 6, yc - gh / 2 * open, tw + 12, gh * open};
     if (open < 0.999f) u.PushClip(band);
@@ -990,6 +1005,9 @@ bool NeedsRestart(const Settings& o, const Settings& s) {
 }
 
 void Commit(Ctx& c) {
+    // Mid-drag: keep the draft, save on release. (Sliders that waited for the release themselves lost the dragged value:
+    // the draft was reset before they looked. The others rewrote the settings file at every step.)
+    if (c.u.active) { g_held = true; c.u.RequestFrame(); return; }
     if (NeedsRestart(c.a.s, c.d)) { g_pending = true; return; }
     c.a.Apply(c.d);
 }
@@ -1144,6 +1162,15 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
         g_ui.keys = {VK_RETURN}; shoot(L"textbox_saved", 1);
         Log("uishots: text box %s", waited && g_draft.discord_url == keep.discord_url + L"123" ? "kept the typing and saved it on Enter" : "FAILED to keep the typing");
         TheApp().Apply(keep); g_draft = keep; page::SettingsTab(0); page::SettingsOwnerPreview(false);
+    }
+    {   // dragging a slider: the value follows, and is saved once it's let go (in 0.3.2 this one snapped back)
+        Settings keep = TheApp().s; TheApp().s.clip_sound_vol = 70; g_draft = TheApp().s;
+        g_page = page::kSettings; page::SettingsTab(1);
+        g_ui.mx = g_ui.my = 0; g_ui.down = true; g_ui.active = Ui::Id(L"a-csvol"); shoot(L"slider_held", 2);
+        bool held = g_draft.clip_sound_vol == 0 && TheApp().s.clip_sound_vol == 70;
+        g_ui.down = false; g_ui.mx = g_ui.my = -1; shoot(L"slider_released", 2);
+        Log("uishots: slider %s", held && TheApp().s.clip_sound_vol == 0 && !g_held ? "follows the drag and saves on release" : "FAILED to follow the drag or save");
+        TheApp().Apply(keep); g_draft = keep; page::SettingsTab(0);
     }
     {   // the clip bot section, as only the owner's PC shows it
         g_page = page::kSettings; page::SettingsTab(9); page::SettingsOwnerPreview(true);

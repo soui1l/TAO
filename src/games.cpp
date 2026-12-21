@@ -97,6 +97,7 @@ static void EndGame(App& a) {
     g_game_proc = nullptr; g_game_pid = 0;
     a.current_game_pid = 0;
     Library::Get().gaming = false;
+    SetTimer(a.hwnd, 4, (std::max(a.s.seconds, a.s.long_seconds) + 30) * 1000, nullptr);   // once the game has left the buffer: trim (src/app.cpp)
     // back to the global settings if the profile had changed the engine
     auto it = std::find_if(a.s.profiles.begin(), a.s.profiles.end(), [&](auto& g) { return _wcsicmp(g.exe.c_str(), old_exe.c_str()) == 0; });
     // Game mode needs no restart here: the engine already falls back to the display when the game's window goes (and

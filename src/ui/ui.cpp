@@ -601,7 +601,7 @@ bool Ui::Slider(uint64_t id, Rect r, float* v, float lo, float hi, float step) {
     if (hv) hand = true;
     if (hv && pressed) active = id;
     bool changed = false;
-    if (active == id && down) {
+    if (active == id && (down || pressed)) {   // pressed alone: a tap so quick it was over before this frame
         float t = std::clamp((mx - ox_ - r.x) / r.w, 0.f, 1.f), nv = lo + t * (hi - lo);
         if (step > 0) nv = lo + std::round((nv - lo) / step) * step;
         if (nv != *v) { *v = nv; changed = true; }

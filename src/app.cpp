@@ -5,6 +5,7 @@
 //   TAO.exe --bench <sec> <out.json>   headless: record N seconds, write CPU/RAM/frame stats (bench/medal)
 //   TAO.exe --selftest <out.txt>       record, save a clip, read it back with Windows' demuxer, PASS/FAIL
 //   TAO.exe --shrink <in> <out> <bytes> the clip bot: a copy of a clip under Discord's upload limit
+//   TAO.exe --card <base>              the clip bot: one stats card (,val ,dl), asked in base.req, answered in base.json + base.png
 #include "app.h"
 #include "library.h"
 #include <shellapi.h>
@@ -573,7 +574,13 @@ static LRESULT CALLBACK UiProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case kDoneMsg: { std::unique_ptr<std::function<void()>> f((std::function<void()>*)l); (*f)(); return 0; }
     case WM_COPYDATA: return LinkReceive(a, w, l);
     case WM_TIMER: {
-        if (LinkPull(a)) MainWindowRefresh();
+        static std::wstring shown;   // in the background only a change in what the window says is worth drawing (not the meters, 10x a second)
+        if (LinkPull(a)) {
+            std::wstring says = a.current_game + L"|" + a.engine_error + L"|" + std::to_wstring(a.engine_on | a.replay_paused << 1 | a.mic_muted << 2 | a.rec.Active() << 3 | a.rec.Paused() << 4)
+                              + L"|" + std::to_wstring((int)a.rec.Seconds());
+            if (MainWindowInFront() || says != shown) MainWindowRefresh();
+            shown = says;
+        }
         static int64_t ini_time = 0;   // the recorder saved settings (e.g. it added a game profile): reload them
         WIN32_FILE_ATTRIBUTE_DATA fa;
         if (GetFileAttributesExW(a.ini.c_str(), GetFileExInfoStandard, &fa)) {
@@ -648,6 +655,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     Log("TAO starting (%ls)", mode.empty() ? L"window" : mode.c_str());
     if (mode == L"--shrink" && argc > 4) {   // the clip bot: a copy of a clip under Discord's upload limit, then exit
         int rc = ShrinkClip(argv[2], argv[3], _wtof(argv[4]));
+        MFShutdown();
+        return rc;
+    }
+    if (mode == L"--card" && argc > 2) {   // the clip bot: look up and draw one stats card, then exit
+        int rc = BotCard(argv[2], LoadSettings(g_dir + L"\\tone-deaf.ini").val_key);
         MFShutdown();
         return rc;
     }

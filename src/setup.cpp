@@ -117,7 +117,7 @@ static int Install() {
     HKEY k;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, kUninstKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
         SetStr(k, L"DisplayName", L"tone deaf");
-        SetStr(k, L"DisplayVersion", L"0.3.2");
+        SetStr(k, L"DisplayVersion", L"0.3.3");
         SetStr(k, L"Publisher", L"tone deaf");
         SetStr(k, L"DisplayIcon", exe);
         SetStr(k, L"InstallLocation", g_dir);

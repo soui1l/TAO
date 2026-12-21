@@ -11,7 +11,7 @@
 namespace {
 // Annex-B NAL scan: returns the parameter sets (with start codes) from a keyframe, for the MP4 avcC/hvcC box.
 // H.264: SPS 7, PPS 8, IDR 5.  HEVC: VPS 32, SPS 33, PPS 34, IDR 19/20.
-std::vector<uint8_t> ExtractParamSets(const std::vector<uint8_t>& d, bool hevc, bool* is_idr) {
+std::vector<uint8_t> ExtractParamSets(std::span<const uint8_t> d, bool hevc, bool* is_idr) {
     std::vector<uint8_t> out;
     size_t n = d.size(), i = 0;
     auto next_start = [&](size_t from) {
@@ -35,7 +35,7 @@ std::vector<uint8_t> ExtractParamSets(const std::vector<uint8_t>& d, bool hevc, 
 }
 
 // AV1: the MP4 needs the sequence header OBU (from a keyframe's temporal unit).
-std::vector<uint8_t> Av1SequenceHeader(const std::vector<uint8_t>& d) {
+std::vector<uint8_t> Av1SequenceHeader(std::span<const uint8_t> d) {
     size_t i = 0;
     while (i < d.size()) {
         size_t start = i;
@@ -500,8 +500,9 @@ HRESULT VideoEngine::HandleOutput() {
     ComPtr<IMFMediaBuffer> buf; HR(smp->ConvertToContiguousBuffer(&buf));
     BYTE* data; DWORD len;
     HR(buf->Lock(&data, nullptr, &len));
-    p->data.assign(data, data + len);
+    hr = track.Put(*p, data, len);
     buf->Unlock();
+    HR(hr);
     bool idr = false;
     std::vector<uint8_t> ps = codec_ == 2 ? Av1SequenceHeader(p->data) : ExtractParamSets(p->data, codec_ == 1, &idr);
     p->key = clean || idr;

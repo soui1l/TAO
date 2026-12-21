@@ -25,6 +25,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -43,11 +44,19 @@ constexpr UINT kTellMsg = WM_APP + 3;  // engine -> tray: lParam = new std::pair
 int64_t Now100ns();
 int64_t QpcTo100ns(int64_t qpc_100ns_abs);  // WASAPI QPC positions (absolute 100 ns) -> our clock
 
-struct Packet { int64_t pts, dur; bool key; std::vector<uint8_t> data; };
+// Encoded bytes live in blocks of their own pages, filled in order: when the last packet of a block is dropped, the block
+// goes straight back to Windows. (One heap block per packet left holes: 15-33 MB
+// extra once a busy buffer went quiet, in a simulated hour; this way 4 MB.)
+struct Block {
+    uint8_t* p; size_t cap, used = 0;
+    explicit Block(size_t n) : p((uint8_t*)VirtualAlloc(nullptr, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)), cap(p ? n : 0) {}
+    ~Block() { if (p) VirtualFree(p, 0, MEM_RELEASE); }
+    Block(const Block&) = delete; Block& operator=(const Block&) = delete;
+};
+struct Packet { int64_t pts, dur; bool key; std::span<const uint8_t> data; std::shared_ptr<Block> block; };   // data points into block
 using PacketPtr = std::shared_ptr<const Packet>;
 
 // Rolling window of encoded packets. Trims whole GOPs so a save can always start on a keyframe.
-// ponytail: one heap block per packet (~60/s video, ~47/s audio); swap for a preallocated byte arena if profiling ever shows malloc.
 class Ring {
 public:
     void Push(PacketPtr p, int64_t window);
@@ -60,6 +69,16 @@ private:
 };
 
 struct Track {
+    explicit Track(size_t block_size) : block_size(block_size) {}
+    const size_t block_size;
+    std::shared_ptr<Block> block;   // being filled (the encoding thread only)
+    HRESULT Put(Packet& p, const uint8_t* d, size_t n) {   // copy a packet's bytes in; then Push it
+        if (!block || block->cap - block->used < n) block = std::make_shared<Block>(n > block_size ? n : block_size);
+        if (!block->p) { block.reset(); return E_OUTOFMEMORY; }
+        memcpy(block->p + block->used, d, n);
+        p.data = {block->p + block->used, n}; p.block = block; block->used += n;
+        return S_OK;
+    }
     std::mutex type_m;
     ComPtr<IMFMediaType> type;  // compressed type used by the muxer; set once the first packet exists
     Ring ring;
@@ -132,6 +151,9 @@ int BotScore(const std::wstring& name, const std::wstring& query);   // 0 = no m
 bool BotReadInteraction(const std::string& json, std::wstring* user, BotCmd* c);   // a / command's user and command
 bool BotValId(const std::wstring& arg, std::wstring* name, std::wstring* tag, std::wstring* view);   // ,val [profile|match] "name#tag"
 std::wstring BotValLine(const std::string& match_json, const std::string& puuid);   // one Valorant match as one line
+bool BotDlId(const std::wstring& arg, std::wstring* who, std::wstring* view);       // ,dl [profile|match] "Steam name, ID or link"
+std::wstring BotDlLine(const std::string& history_json);                            // the newest Deadlock match as one line
+int BotCard(const std::wstring& base, const std::wstring& valorant_key_blob);       // tone-deaf.exe --card; 0 = done
 
 inline const wchar_t* kGetUrl = L"https://github.com/soui1l/tone-deaf";   // the Discord "get" button for everyone but the owner
 inline int ThemeIconRes(int theme) { return theme >= 0 && theme < 3 ? 11 + theme : 1; }   // icon resource for an ASCII theme (1 = the app icon)
@@ -247,7 +269,7 @@ public:
     void RequestScreenshot(ShotFn done);             // answered on the capture thread with the next source frame
     void SetPaused(bool p) { paused_ = p; }          // privacy/inactivity pause: frames stop going to the encoder
     void SetInputStyle(const InputStyle& st) { if (iv_) InputVizStyle(iv_.get(), st); }  // live: no restart
-    Track track;
+    Track track{2 << 20};
     Stats stats;
     std::wstring encoder_name;
     std::atomic<HWND> notify{nullptr};
@@ -351,7 +373,7 @@ public:
     std::atomic<bool> ptt_mode{false};                     // push-to-talk: silent unless the key is held
     std::atomic<int> sync_ms{0};                           // shift this track later (+) or earlier (-)
     std::atomic<float> level{0}, peak{0};                  // 0..1 for the level meters
-    Track track;
+    Track track{128 << 10};
     Stats* stats = nullptr;
 private:
     struct Monitor;

@@ -45,6 +45,8 @@ Key decisions in the hot path:
 | Game frames handed over with a fence, not a keyed mutex | Any GPU-side wait between the two processes hurts someone. A keyed mutex made the game's GPU wait for tone deaf's read: on a busy iGPU the game stalled one frame ~5×/s (1% low 139 → 65 FPS). Opening the game's texture on tone deaf's encoder device made the encoder wait behind the game (15-25% frames dropped). Now the game copies into a ring of 6 textures and signals a fence; tone deaf checks the fence on the CPU and converts only finished copies | 1% low with tone deaf recording: 65 → 120 FPS (baseline 139); [BENCHMARKS.md](BENCHMARKS.md) |
 
 RAM cost of the ring is `seconds × bitrate`: 30 s at 20 Mbps ≈ 75 MB; 15 s at 6.3 Mbps ≈ 12 MB.
+The packets sit in 2 MB blocks of their own pages, so old footage goes straight back to Windows. One heap block per packet
+left holes: 15-33 MB extra after a busy buffer went quiet (simulated hour), now about 4 MB.
 Upgrade path when someone wants 5-10 minute buffers: spill old GOPs to a temp file (ShadowPlay-style). Not built yet.
 
 ## Technology choices (and how each was decided)
@@ -141,7 +143,8 @@ so it also builds with MSVC.
 - **Discord** (`src/discord.cpp`): Rich Presence over the Discord app's local pipe (`\\.\pipe\discord-ipc-N`), sent only
   when something shown changes (at most every 4 s). It opens no internet connection itself.
 - **Memory**: the recorder hands start-up memory back to Windows 3 s after the engine starts and after each save, and
-  the window process does when you switch away; Task Manager then shows ~10-15 MB + the replay buffer for the recorder.
+  the window process does when you switch away: in the background it draws only when what it says changes (no
+  animation), then gives its memory back. Task Manager then shows ~10-15 MB + the replay buffer for the recorder.
 - **Updates** (`src/update.cpp`): a button in Settings > General > About, never by itself. Reads the latest GitHub release, downloads its
   `tone-deaf-setup.exe`, checks GitHub's SHA-256 for it, and runs it with `/update`.
 - **Installer** (`src/setup.cpp`): per-user, no admin, embeds tone-deaf.exe, Start menu + Apps & features entry, uninstall

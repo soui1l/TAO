@@ -81,8 +81,7 @@ void Recording(Ctx& c) {
                     (k == 0 ? L"Saved with " + a.s.Hotkey(L"save") : L"Saved with " + a.s.Hotkey(L"save_long")) + L". The buffer holds the longer of the two.", 300);
             if (!dry) {   // 15 s to 3 min in 5 s steps; applied when the slider is let go (it restarts the buffer)
                 float v = (float)std::clamp(val, 15, 180);
-                if (u.Slider(Ui::Id(k == 0 ? L"r-len" : L"r-llen"), {r.x, r.y, r.w - 90, r.h}, &v, 15, 180, 5)) val = (int)v;
-                if (u.active == 0 && val != (k == 0 ? a.s.seconds : a.s.long_seconds)) Commit(c);
+                if (u.Slider(Ui::Id(k == 0 ? L"r-len" : L"r-llen"), {r.x, r.y, r.w - 90, r.h}, &v, 15, 180, 5)) { val = (int)v; Commit(c); }
                 wchar_t t[32];
                 if (val < 60) swprintf(t, 32, L"%d s", val); else if (val % 60) swprintf(t, 32, L"%d min %d s", val / 60, val % 60); else swprintf(t, 32, L"%d min", val / 60);
                 u.Text({r.R() - 84, r.y, 84, r.h}, t, kSmallBold, u.th.text, kRight);
@@ -156,8 +155,7 @@ void Recording(Ctx& c) {
         r = Row(u, x, ry, w, L"Bitrate", bh, 300);
         if (!dry) {
             float v = (float)d.video_kbps;
-            if (u.Slider(Ui::Id(L"r-kbps"), {r.x, r.y, r.w - 70, r.h}, &v, 2000, 100000, 500)) { d.video_kbps = (int)v; d.preset = L"custom"; }
-            if (u.active == 0 && d.video_kbps != a.s.video_kbps) Commit(c);   // apply when the slider is released
+            if (u.Slider(Ui::Id(L"r-kbps"), {r.x, r.y, r.w - 70, r.h}, &v, 2000, 100000, 500)) { d.video_kbps = (int)v; d.preset = L"custom"; Commit(c); }
             if (u.Button(Ui::Id(L"r-kauto"), {r.R() - 62, r.y, 62, r.h}, L"Auto")) { d.video_kbps = auto_k; d.preset = L"custom"; Commit(c); }
         }
         Divider(u, x, ry, w);
@@ -304,8 +302,7 @@ void Audio(Ctx& c) {
         r = Row(u, x, ry, w, L"Volume", L"", 320);
         if (!dry) {
             float v = (float)d.clip_sound_vol;
-            if (u.Slider(Ui::Id(L"a-csvol"), {r.x, r.y, 200, r.h}, &v, 0, 100, 5)) d.clip_sound_vol = (int)v;
-            if (u.active == 0 && d.clip_sound_vol != a.s.clip_sound_vol) Commit(c);
+            if (u.Slider(Ui::Id(L"a-csvol"), {r.x, r.y, 200, r.h}, &v, 0, 100, 5)) { d.clip_sound_vol = (int)v; Commit(c); }
             u.Text({r.x + 206, r.y, 40, r.h}, std::to_wstring(d.clip_sound_vol) + L"%", kSmallBold, u.th.text, kRight);
             if (u.Button(Ui::Id(L"a-cstest"), {r.R() - 66, r.y, 66, r.h}, L"Test")) { Settings t = d; t.clip_sound = true; PlayClipSound(t); }
         }
@@ -794,7 +791,7 @@ void SettingsPage(Ctx& pc) {
             r = Row(u, x, ry, w, L"Developer Portal", L"Turn on Message Content (Bot page) and User Install (Installation page). Turn off Public Bot so only you can add it to servers.", 134);
             if (!dry && u.Button(Ui::Id(L"bot-portal"), r, L"Open portal")) OpenWithShell(L"https://discord.com/developers/applications/" + AppId() + L"/bot");
             Divider(u, x, ry, w);
-            Row(u, x, ry, w, L"Commands", L",p name  post a clip (no name: your newest)    ,list words  find clips, then ,p 2    ,game name    ,cmds\n,val name#tag  last 10 matches    ,val profile name#tag  rank, win rate, KDA    ,val match name#tag  last match scoreboard\n,roblox name    ,music song (none: random)\nThe same with / in any chat, with clip names suggested as you type. Clips over Discord's limit are shrunk first.", 10);
+            Row(u, x, ry, w, L"Commands", L",p name  post a clip (no name: your newest)    ,list words  find clips, then ,p 2    ,game name    ,cmds\n,val name#tag  last 10 matches    ,val profile name#tag  rank, win rate, KDA    ,val match name#tag  last match scoreboard\n,dl name  last 10 Deadlock matches    ,dl profile name  rank, win rate, heroes    ,dl match name  both teams (Steam name, ID or profile link)\n,roblox name    ,music song (none: random)\nThe same with / in any chat, with clip names suggested as you type. Clips over Discord's limit are shrunk first.", 10);
         });
     }
 
