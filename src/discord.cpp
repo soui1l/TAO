@@ -2,6 +2,7 @@
 // doing. Talks only to the Discord app on this PC through its local pipe (\\.\pipe\discord-ipc-N); TAO itself makes
 // no internet connection. Protocol: frames of {int32 opcode, int32 length, UTF-8 JSON}; 0 handshake, 1 command, 2 close.
 #include "common.h"
+#include <algorithm>
 #include <cstdio>
 
 std::string DiscordActivityJson(const DiscordState& s);
@@ -56,6 +57,36 @@ struct Pipe {
     }
 };
 
+// Who's signed in to the Discord app on this PC (the handshake's READY says): the clip bot answers only them, because
+// the clips it posts are the ones on this PC. Remembered in cache\discord-users.txt for when Discord is closed.
+std::mutex g_um;
+std::vector<std::string> g_users;
+bool g_users_loaded = false;
+std::wstring UsersFile() { return ExeDir() + L"\\cache\\discord-users.txt"; }
+void LoadUsers() {   // under g_um
+    if (g_users_loaded) return;
+    g_users_loaded = true;
+    if (FILE* f = _wfopen(UsersFile().c_str(), L"r")) {
+        char line[64];
+        while (fgets(line, sizeof line, f)) { std::string id; for (char* c = line; *c >= '0' && *c <= '9'; c++) id += *c; if (id.size() >= 5) g_users.push_back(id); }
+        fclose(f);
+    }
+}
+void LearnUser(const std::string& ready) {
+    size_t u = ready.find("\"user\":"), i = u == std::string::npos ? u : ready.find("\"id\":\"", u);
+    if (i == std::string::npos) return;
+    std::string id;
+    for (i += 6; i < ready.size() && ready[i] >= '0' && ready[i] <= '9'; i++) id += ready[i];
+    if (id.size() < 5) return;
+    std::lock_guard<std::mutex> l(g_um);
+    LoadUsers();
+    if (std::find(g_users.begin(), g_users.end(), id) != g_users.end()) return;
+    g_users.push_back(id);
+    CreateDirectoryW((ExeDir() + L"\\cache").c_str(), nullptr);
+    if (FILE* f = _wfopen(UsersFile().c_str(), L"a")) { fprintf(f, "%s\n", id.c_str()); fclose(f); }
+    Log("discord: learned this PC's Discord account");
+}
+
 void Worker() {
     Pipe p;
     DiscordState shown; bool have_shown = false;
@@ -78,6 +109,7 @@ void Worker() {
             if (!p.Open()) continue;
             if (!p.Send(0, std::string("{\"v\":1,\"client_id\":\"") + kAppId + "\"}") || !p.Recv(&r)) { p.Close(); continue; }
             Log("discord: connected");
+            LearnUser(r);
             have_shown = false;
         }
         if (now - last_send < 4000) {   // Discord allows 5 updates per 20 s: wait out the rest, then send the latest
@@ -115,5 +147,17 @@ void DiscordUpdate(const DiscordState& s) {
 }
 
 const char* DiscordAppId() { return kAppId; }
+
+std::vector<std::string> DiscordLocalUsers() { std::lock_guard<std::mutex> l(g_um); LoadUsers(); return g_users; }
+
+bool DiscordProbeUser() {   // a quick handshake just to see who's signed in (for when the profile status is off)
+    { std::lock_guard<std::mutex> l(G().m); if (G().started && G().want.on) return false; }   // the status connection learns it
+    Pipe p;
+    std::string r;
+    bool ok = p.Open() && p.Send(0, std::string("{\"v\":1,\"client_id\":\"") + kAppId + "\"}") && p.Recv(&r);
+    p.Close();
+    if (ok) LearnUser(r);
+    return ok;
+}
 
 bool DiscordRunning() { return GetFileAttributesW(L"\\\\.\\pipe\\discord-ipc-0") != INVALID_FILE_ATTRIBUTES; }

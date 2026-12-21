@@ -720,7 +720,7 @@ void SettingsPage(Ctx& pc) {
                 if (!d.bot_token.empty() && u.Button(Ui::Id(L"bot-forget"), {r.x + 140, r.y, 110, r.h}, L"Remove")) { d.bot_token.clear(); Commit(c); }
             }
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Add the bot", L"In a server, everyone there can use ,p and /p. Added to someone's apps, they can use /p in any chat.", 298);
+            r = Row(u, x, ry, w, L"Add the bot", L"To a server, or to your apps for /p in any chat. Only you can use the commands (your Discord accounts on this PC, and the bot's owner): they post the clips on this PC.", 298);
             if (!dry) {
                 std::wstring auth = L"https://discord.com/oauth2/authorize?client_id=" + AppId();   // permissions: see channels, send, attach files, read history
                 if (u.Button(Ui::Id(L"bot-server"), {r.x, r.y, 150, r.h}, L"Add to a server")) OpenWithShell(auth + L"&scope=bot+applications.commands&permissions=101376&integration_type=0");
@@ -737,7 +737,7 @@ void SettingsPage(Ctx& pc) {
     if (g_tab == 10) {
         y = Top(L"About tao", L"");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
-            Row(u, x, ry, w, L"tao 0.1.21", L"Lightweight game recording and clipping. C++ / Direct3D / Media Foundation, no Electron, no browser, no account.", 10);
+            Row(u, x, ry, w, L"tao 0.1.22", L"Lightweight game recording and clipping. C++ / Direct3D / Media Foundation, no Electron, no browser, no account.", 10);
             Divider(u, x, ry, w);
             Rect r = Row(u, x, ry, w, L"Log file", L"tao.log next to TAO.exe: useful if something goes wrong.", 200);
             if (!dry && u.Button(Ui::Id(L"ab-log"), r, L"Open log")) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + ExeDir() + L"\\tao.log\"").c_str(), nullptr, SW_SHOWNORMAL);

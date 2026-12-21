@@ -113,6 +113,8 @@ void DiscordUpdate(const DiscordState& s);   // cheap when nothing changed: call
 bool DiscordRunning();                         // the Discord app is open on this PC
 std::string DiscordActivityJson(const DiscordState& s);   // what goes to Discord ("null" = clear)
 const char* DiscordAppId();                    // the tao app in the Discord Developer Portal (presence + clip bot)
+std::vector<std::string> DiscordLocalUsers();  // Discord accounts that have been signed in to the Discord app on this PC
+bool DiscordProbeUser();                       // ask the Discord app on this PC who's signed in (false: Discord isn't open)
 
 // Clip bot (src/bot.cpp): the user's own Discord bot posts their clips (",p name" / "/p name"). Runs in the recorder
 // while it's on. The token is kept DPAPI-encrypted in tao.ini: only this Windows user on this PC can read it.

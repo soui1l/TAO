@@ -3,6 +3,7 @@
 #include "app.h"
 #include "library.h"
 #include "editor.h"
+#include <algorithm>
 #include <cmath>
 #include <mmsystem.h>
 #include <dwmapi.h>
@@ -407,7 +408,7 @@ int SelfTest(App& a, const std::wstring& out) {
             };
             auto reply = [&](const char* j) { int32_t hd[2] = {1, (int32_t)strlen(j)}; DWORD n; WriteFile(sp, hd, 8, &n, nullptr); WriteFile(sp, j, hd[1], &n, nullptr); };
             if (!ConnectNamedPipe(sp, nullptr) && GetLastError() != ERROR_PIPE_CONNECTED) return;
-            if (frame(&hello)) reply("{\"cmd\":\"DISPATCH\",\"evt\":\"READY\"}");
+            if (frame(&hello)) reply("{\"cmd\":\"DISPATCH\",\"data\":{\"v\":1,\"user\":{\"id\":\"100000000000000042\",\"username\":\"stand-in\"}},\"evt\":\"READY\"}");
             if (frame(&act)) reply("{\"cmd\":\"SET_ACTIVITY\",\"evt\":null}");
         });
         DiscordState ds; ds.on = true; ds.game = L"Bob's \"Quote\" Game"; ds.mode = 0; ds.since = 1700000000; ds.url = L"https://example.com/tao";
@@ -420,8 +421,14 @@ int SelfTest(App& a, const std::wstring& out) {
         check(act.find("\"details\":\"tao\"") != std::string::npos && act.find("\"label\":\"get\"") != std::string::npos &&
               act.find("\"start\":1700000000000") != std::string::npos && act.find("\"url\":\"https://example.com/tao\"") != std::string::npos,
               "discord: status has the game (escaped), state, start time and button", (double)act.size());
+        auto users = DiscordLocalUsers();
+        check(std::find(users.begin(), users.end(), "100000000000000042") != users.end(), "clip bot: learns who's signed in to Discord on this PC", (double)users.size());
         DiscordUpdate(DiscordState{});   // off again
-    } else fprintf(f, "INFO  discord check skipped: the Discord app is running\n");
+    } else {
+        fprintf(f, "INFO  discord check skipped: the Discord app is running\n");
+        bool asked = DiscordProbeUser();   // the real Discord app: who's signed in (kept on this PC only)
+        check(asked && !DiscordLocalUsers().empty(), "clip bot: learns who's signed in to Discord on this PC", (double)DiscordLocalUsers().size());
+    }
 
     // --- clip names: "<Game> <N>", one more than the highest number already in the folder ---
     {

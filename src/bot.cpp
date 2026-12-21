@@ -1,6 +1,7 @@
 // Clip bot (Settings > Discord): the user's own Discord bot, run by the recorder while it's on. ",p clutch" in a server
 // (or a DM with the bot), or "/p clutch" anywhere the app is added (servers, DMs, group chats), posts that clip.
-// Anyone who can reach the bot can use it: people in a server it's in, and people who added it to their apps.
+// It posts the clips on this PC, so only the people whose PC this is can use it: the Discord accounts signed in to the
+// Discord app here, and the bot's owner. Anyone else is told to get tao for their own clips.
 // Gateway (WebSocket) and REST over WinHTTP, both built into Windows. Clips over Discord's upload limit are shrunk by a
 // short-lived "TAO.exe --shrink" process, so the recorder never loads video decoders.
 #include "common.h"
@@ -176,9 +177,9 @@ constexpr const char* kBoundary = "taoClipBot9f3a7c2e";
 const wchar_t* kNames[] = {L"p", L"last", L"list", L"game", L"random", L"fav", L"info", L"help"};
 
 struct Bot {
-    std::string token, app, me;
+    std::string token, app, me, owner;
     std::atomic<bool> stop{false}, content{true};
-    std::mutex m;                 // ws, lists
+    std::mutex m;                 // ws, owner, lists
     std::condition_variable cv;   // wakes waits when stopping
     HINTERNET ses = nullptr, ws = nullptr;
     std::map<std::string, std::vector<std::wstring>> lists;   // user -> the clips of their last list, for ",p 3"
@@ -187,6 +188,17 @@ struct Bot {
     void Status(const std::wstring& s) { if (!stop) SetStatus(s); }
     void Wait(int ms) { std::unique_lock<std::mutex> l(m); cv.wait_for(l, std::chrono::milliseconds(ms), [&] { return stop.load(); }); }
     void Stop() { std::lock_guard<std::mutex> l(m); stop = true; if (ws) { WinHttpCloseHandle(ws); ws = nullptr; } cv.notify_all(); }
+    bool Allowed(const std::string& user) {
+        if (user.empty()) return false;
+        { std::lock_guard<std::mutex> l(m); if (user == owner) return true; }
+        auto mine = DiscordLocalUsers();
+        static std::atomic<int64_t> probed{0};
+        if (std::find(mine.begin(), mine.end(), user) == mine.end() && GetTickCount64() - probed > 30000) {   // maybe they just signed in here
+            probed = GetTickCount64();
+            if (DiscordProbeUser()) mine = DiscordLocalUsers();
+        }
+        return std::find(mine.begin(), mine.end(), user) != mine.end();
+    }
     bool Send(const std::string& msg) {
         std::lock_guard<std::mutex> l(m);
         return ws && WinHttpWebSocketSend(ws, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, (PVOID)msg.data(), (DWORD)msg.size()) == NO_ERROR;
@@ -379,8 +391,13 @@ void OnInteraction(std::shared_ptr<Bot> b, J d) {
     BotCmd c;
     if (!ReadInteraction(d, &user, &c)) return;
     int type = (int)d["type"].n;
-    if (type == 4) { b->Rest("POST", cb, "{\"type\":8,\"data\":{\"choices\":" + Choices(d) + "}}"); return; }
+    bool ok = b->Allowed(user);
+    if (type == 4) { b->Rest("POST", cb, "{\"type\":8,\"data\":{\"choices\":" + (ok ? Choices(d) : std::string("[]")) + "}}"); return; }
     if (type != 2) return;
+    if (!ok) {
+        b->Rest("POST", cb, "{\"type\":4,\"data\":{\"content\":" + Jw(L"This bot posts the clips on its owner's PC, so only they can use it. Install tao to share your own clips.") + ",\"flags\":64}}");
+        return;
+    }
     Reply r = Do(*b, user, c, true);
     std::string msg = "{\"content\":" + Jw(r.text) + ",\"allowed_mentions\":{\"parse\":[]}";
     if (r.clip.path.empty()) { b->Rest("POST", cb, "{\"type\":4,\"data\":" + msg + (r.priv ? ",\"flags\":64}}" : "}}")); return; }
@@ -391,6 +408,7 @@ void OnInteraction(std::shared_ptr<Bot> b, J d) {
 }
 
 void OnMessage(std::shared_ptr<Bot> b, std::string channel, std::string id, std::string user, BotCmd c) {
+    if (!b->Allowed(user)) return;   // someone else's ",p": stay quiet
     Reply r = Do(*b, user, c, false);
     std::string msg = "{\"content\":" + Jw(r.text) + ",\"allowed_mentions\":{\"parse\":[]},\"message_reference\":{\"message_id\":\"" + id + "\",\"fail_if_not_exists\":false}";
     std::string path = "/channels/" + channel + "/messages";
@@ -413,7 +431,14 @@ std::string Commands() {   // the / commands: in servers, the bot's DMs and grou
            cmd("help", "What the tao clip bot can do", "") + "]";
 }
 
-void OnReady(std::shared_ptr<Bot> b) {   // the / commands
+void OnReady(std::shared_ptr<Bot> b) {   // who owns the bot (always allowed), and the / commands
+    std::string r;
+    if (b->Rest("GET", "/oauth2/applications/@me", "", &r) == 200) {
+        J a = ParseJson(r);
+        std::string owner = a["team"].t == J::Obj ? a["team"]["owner_user_id"].s : a["owner"]["id"].s;
+        std::lock_guard<std::mutex> l(b->m); b->owner = owner;
+    }
+    if (DiscordLocalUsers().empty()) DiscordProbeUser();   // who's signed in to Discord on this PC
     std::string cmds = Commands();
     if (b->Rest("PUT", "/applications/" + b->app + "/commands", cmds) == 400) {   // User Install is off for this app: servers only
         const std::string all = "\"integration_types\":[0,1],\"contexts\":[0,1,2]";
