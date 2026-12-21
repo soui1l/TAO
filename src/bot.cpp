@@ -203,7 +203,7 @@ std::string Unprotect(const std::wstring& blob) {
 
 // ---------------------------------------------------------------- one run of the bot (a new one when the token changes)
 constexpr const char* kBoundary = "taoClipBot9f3a7c2e";
-const wchar_t* kNames[] = {L"p", L"list", L"game", L"fav", L"val", L"roblox", L"music", L"cmds"};
+const wchar_t* kNames[] = {L"p", L"list", L"game", L"val", L"roblox", L"music", L"cmds"};
 
 struct Bot {
     std::string token, app, me, owner;
@@ -550,7 +550,7 @@ bool MatchCard(Bot& b, const J& m, const std::string& puuid, const std::wstring&
 Reply Val(Bot& b, const std::wstring& arg, bool slash) {
     std::wstring name, tag, view;
     if (!BotValId(arg, &name, &tag, &view))
-        return Say(slash ? L"Type the Riot ID with its tag, like `/val name#1234`" : L"Type the Riot ID with its tag: `,val name#1234`, `,val profile name#1234` or `,val match name#1234`");
+        return Say(slash ? L"Type the Riot ID with its tag, like `name#1234`" : L"Type the Riot ID with its tag: `,val name#1234`, `,val profile name#1234` or `,val match name#1234`");
     std::string key;
     { std::lock_guard<std::mutex> l(g_sm); key = Unprotect(g_valkey); }
     if (key.empty()) return Say(L"Valorant stats need a free HenrikDev API key: paste it in tone deaf, Settings > Discord > Clip bot.");
@@ -678,9 +678,8 @@ Reply Do(Bot& b, const std::string& user, const BotCmd& c, bool slash) {
     if (c.name == L"music") return Music(b, c.arg);
     if (c.name == L"cmds") {
         Reply r = Say(L"**Clips**\n`" + pre + L"p name` post a clip (no name: your newest)\n`" + pre + L"list words` find clips, then `" + pre + L"p 2`\n`" + pre +
-                      L"game name` your newest clip from a game\n`" + pre + L"fav` your favorites\n\n**Games**\n`" + pre + L"val name#tag` last 10 Valorant matches\n`" +
-                      (slash ? L"/val name#tag show:Profile" : L",val profile name#tag") + L"` rank, win rate, KDA\n`" +
-                      (slash ? L"/val name#tag show:Last match" : L",val match name#tag") + L"` scoreboard of the last match\n`" + pre +
+                      L"game name` your newest clip from a game\n\n**Games**\n`" + pre + (slash ? L"val history" : L"val") + L" name#tag` last 10 Valorant matches\n`" +
+                      pre + L"val profile name#tag` rank, win rate, KDA\n`" + pre + L"val match name#tag` scoreboard of the last match\n`" + pre +
                       L"roblox name` avatar and profile link\n\n**Music**\n`" + pre + L"music song` a song with a preview to play (no name: a random one)");
         r.e.title = L"tone deaf bot";
         return r;
@@ -732,12 +731,6 @@ Reply Do(Bot& b, const std::string& user, const BotCmd& c, bool slash) {
         if (m.empty()) return Say(L"No clips match \"" + Md(c.arg) + L"\".");
         return list(m, c.arg.empty() ? L"Your newest clips" : L"Clips matching \"" + Md(c.arg) + L"\"");
     }
-    if (c.name == L"fav") {
-        std::vector<Clip> m;
-        for (auto& x : v) if (x.fav) m.push_back(x);
-        if (m.empty()) return Say(L"No favorites yet. Star a clip in tone deaf to add it.");
-        return list(m, L"Your favorites");
-    }
     if (c.name == L"game") {
         std::vector<Clip> m;
         int ts = 0;
@@ -753,9 +746,12 @@ bool ReadInteraction(const J& d, std::string* user, BotCmd* c) {
     *user = d["member"]["user"]["id"].s;
     if (user->empty()) *user = d["user"]["id"].s;
     c->name = W(d["data"]["name"].s); c->arg.clear();
-    std::wstring show;
-    for (auto& o : d["data"]["options"].a) { if (o["name"].s == "show") show = W(o["value"].s); else c->arg = Trim(W(o["value"].s)); }   // one text option (/val: plus what to show)
-    if (!show.empty() && show != L"history") c->arg = show + L" " + c->arg;
+    std::wstring view;   // /val's subcommand
+    for (auto& o : d["data"]["options"].a) {   // one text option, maybe inside a subcommand
+        if (o["type"].n == 1) { view = W(o["name"].s); for (auto& s : o["options"].a) c->arg = Trim(W(s["value"].s)); }
+        else c->arg = Trim(W(o["value"].s));
+    }
+    if (!view.empty() && view != L"history") c->arg = view + L" " + c->arg;
     return !user->empty() && !c->name.empty();
 }
 
@@ -822,14 +818,14 @@ std::string Commands() {   // the / commands: in servers, the bot's DMs and grou
     auto opt = [](const char* n, const char* d, bool req, bool ac = true) {
         return std::string("{\"type\":3,\"name\":\"") + n + "\",\"description\":\"" + d + "\",\"required\":" + (req ? "true" : "false") + ",\"autocomplete\":" + (ac ? "true" : "false") + "}";
     };
+    auto sub = [&](const char* n, const char* d) {   // /val history, /val profile, /val match: their own entries in Discord's list
+        return std::string("{\"type\":1,\"name\":\"") + n + "\",\"description\":\"" + d + "\",\"options\":[" + opt("player", "Riot ID with its tag, like name#1234", true, false) + "]}";
+    };
     auto cmd = [](const char* n, const char* d, const std::string& o) { return std::string("{\"type\":1,\"name\":\"") + n + "\",\"description\":\"" + d + "\",\"integration_types\":[0,1],\"contexts\":[0,1,2],\"options\":[" + o + "]}"; };
     return "[" + cmd("p", "Post one of my clips", opt("clip", "Clip name, or a number from /list", false)) + "," +
            cmd("list", "Find my clips", opt("words", "Words in the clip name", false, false)) + "," +
            cmd("game", "Post my newest clip from a game", opt("game", "Game", true)) + "," +
-           cmd("fav", "List my favorite clips", "") + "," +
-           cmd("val", "Valorant match history, or a profile", opt("player", "Riot ID with its tag, like name#1234", true, false) +
-               ",{\"type\":3,\"name\":\"show\",\"description\":\"What to show (default: last 10 matches)\",\"required\":false,\"choices\":["
-               "{\"name\":\"Last 10 matches\",\"value\":\"history\"},{\"name\":\"Profile\",\"value\":\"profile\"},{\"name\":\"Last match\",\"value\":\"match\"}]}") + "," +
+           cmd("val", "Valorant stats", sub("history", "Last 10 matches") + "," + sub("profile", "Rank, win rate, KDA and more") + "," + sub("match", "Scoreboard of the last match")) + "," +
            cmd("roblox", "A Roblox avatar and profile link", opt("username", "Roblox username", true, false)) + "," +
            cmd("music", "Find a song with a preview (none: a random one)", opt("song", "Song name", false, false)) + "," +
            cmd("cmds", "What the bot can do", "") + "]";
