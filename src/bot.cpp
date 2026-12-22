@@ -3,7 +3,7 @@
 // The clips on this PC are only for the people whose PC this is: the Discord accounts signed in to the Discord app here, and
 // the bot's owner. Anyone else's / command goes to their own tone deaf, which posts their clip itself (Relay and Listen
 // below). The stats, Roblox, music and GIF commands are for everyone. ",remove" and ",purge" delete things in a server: only
-// for the bot's owner, and typed only (no / version).
+// for the user (the bot's owner, or the account signed in to Discord here now), and typed only (no / version).
 // Gateway (WebSocket) and REST over WinHTTP, both built into Windows. Clips over Discord's upload limit are shrunk by a
 // short-lived "tone-deaf.exe --shrink" process, so the recorder never loads video decoders; the stats cards (,val ,dl ,ow) are
 // looked up and drawn by "--card" the same way, so their downloads and drawing never stay in the recorder's memory.
@@ -237,6 +237,12 @@ std::string Unprotect(const std::wstring& blob) {
 constexpr const char* kBoundary = "taoClipBot9f3a7c2e";
 const wchar_t* kNames[] = {L"cmds", L"p", L"list", L"game", L"val", L"dl", L"ow", L"roblox", L"music", L"gif", L"purge", L"remove"};
 
+// The user, for what can't be undone: the bot's owner, or whoever is signed in to Discord on this PC now (the last of `here`),
+// not everyone who ever was.
+bool IsUser(const std::string& who, const std::string& owner, const std::vector<std::string>& here) {
+    return !who.empty() && (who == owner || (!here.empty() && who == here.back()));
+}
+
 struct Bot {
     std::string token, app, me, owner;
     std::atomic<bool> stop{false}, content{true};
@@ -258,16 +264,16 @@ struct Bot {
         std::unique_lock<std::mutex> l(m); cv.wait_for(l, std::chrono::milliseconds(ms), [&] { return stop.load(); });
     }
     void Stop() { std::lock_guard<std::mutex> l(m); stop = true; if (ws) { WinHttpCloseHandle(ws); ws = nullptr; } cv.notify_all(); }
-    bool Owner(const std::string& user) { std::lock_guard<std::mutex> l(m); return !user.empty() && user == owner; }   // nobody until Discord has said who it is
+    bool Owner(const std::string& user) {
+        DiscordProbeUser();   // maybe someone else just signed in here
+        auto here = DiscordLocalUsers();
+        std::lock_guard<std::mutex> l(m); return IsUser(user, owner, here);
+    }
     bool Allowed(const std::string& user) {
         if (user.empty()) return false;
         { std::lock_guard<std::mutex> l(m); if (user == owner) return true; }
         auto mine = DiscordLocalUsers();
-        static std::atomic<int64_t> probed{0};
-        if (std::find(mine.begin(), mine.end(), user) == mine.end() && GetTickCount64() - probed > 30000) {   // maybe they just signed in here
-            probed = GetTickCount64();
-            if (DiscordProbeUser()) mine = DiscordLocalUsers();
-        }
+        if (std::find(mine.begin(), mine.end(), user) == mine.end() && DiscordProbeUser()) mine = DiscordLocalUsers();   // maybe they just signed in here
         return std::find(mine.begin(), mine.end(), user) != mine.end();
     }
     bool Send(const std::string& msg) {
@@ -1210,7 +1216,7 @@ Reply Gif(Bot& b, const J& d) {
     return r;
 }
 
-// ---------------------------------------------------------------- ,purge and ,remove: only the bot's owner (OnMessage checks)
+// ---------------------------------------------------------------- ,purge and ,remove: only the user (OnMessage checks)
 void Tell(Bot& b, const std::string& channel, const std::wstring& t) { b.Rest("POST", "/channels/" + channel + "/messages", Oops(t)); }
 
 void Purge(Bot& b, const J& d, const BotCmd& c) {   // the newest messages above the command, then the command itself
@@ -1244,13 +1250,13 @@ void Purge(Bot& b, const J& d, const BotCmd& c) {   // the newest messages above
     b.Patient("DELETE", path + "/" + ParseJson(out)["id"].s);
 }
 
-void Remove(Bot& b, const J& d, const BotCmd& c) {   // every channel and role of the owner's own server. ",remove" says what would go, ",remove yes" does it
+void Remove(Bot& b, const J& d, const BotCmd& c) {   // every channel and role of the user's own server (either account's). ",remove" says what would go, ",remove yes" does it
     const std::string &guild = d["guild_id"].s, server = "/guilds/" + guild;
     std::string here = d["channel_id"].s, out;
     if (guild.empty()) return Tell(b, here, L"`,remove` only works in a server.");
     if (b.Rest("GET", server, "", &out) != 200) return Tell(b, here, L"The bot has to be a member of this server first.");
     J g = ParseJson(out);
-    if (g["owner_id"].s != d["author"]["id"].s) return Tell(b, here, L"`,remove` only works in a server you own.");
+    if (!b.Owner(g["owner_id"].s)) return Tell(b, here, L"`,remove` only works in a server you own.");
     bool sure = true;   // Discord answered every question about what is there
     auto channels = [&] { std::vector<std::string> v; if (b.Rest("GET", server + "/channels", "", &out) != 200) sure = false; else for (auto& x : ParseJson(out).a) v.push_back(x["id"].s); return v; };
     auto roles = [&](const J& list) {   // not @everyone (it has the server's ID), nor roles Discord manages itself: bots, boosts
@@ -1396,7 +1402,7 @@ std::string Choices(const J& d) {   // autocomplete: clips (or games) as the use
 
 bool Slow(const BotCmd& c) { return c.name == L"val" || c.name == L"dl" || c.name == L"ow" || c.name == L"roblox" || c.name == L"music"; }   // asks other sites: can take a few seconds
 bool OwnerOnly(const BotCmd& c) { return c.name == L"p" || c.name == L"list" || c.name == L"game"; }      // about the clips on a PC: only for the person whose PC it is
-bool Deletes(const BotCmd& c) { return c.name == L"purge" || c.name == L"remove"; }   // only for the bot's owner, not everyone who has signed in to Discord on this PC
+bool Deletes(const BotCmd& c) { return c.name == L"purge" || c.name == L"remove"; }   // only for the user (Bot::Owner)
 
 // ---------------------------------------------------------------- friends' clips: their /p, answered by their own tone deaf
 // The bot passes the command on through ntfy.sh (not stored there: "Cache: no"), on a topic made from the Discord account that
@@ -1865,6 +1871,7 @@ std::string BotServerTest() {
     reset();
     type(L",purge", "me"); type(L",remove yes", "me"); type(L",remove yes", "");
     if (msgs.size() != 620 || chans.size() != 3 || !said.empty()) return "worked before the owner was known";
+    if (!IsUser("main", "alt", {"old", "main"}) || !IsUser("alt", "alt", {"old", "main"}) || IsUser("old", "alt", {"old", "main"}) || IsUser("x", "alt", {}) || IsUser("", "", {""})) return "wrong idea of who the user is";
     b->owner = "me";
     type(L",purge", "friend"); type(L",remove", "friend"); type(L",remove yes", "friend");
     if (msgs.size() != 620 || chans.size() != 3 || roles.size() != 4 || !said.empty()) return "someone else could use them";

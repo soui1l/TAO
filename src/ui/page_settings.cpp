@@ -795,7 +795,7 @@ void SettingsPage(Ctx& pc) {
             Divider(u, x, ry, w);
             Row(u, x, ry, w, L"Other commands", L",music song  a song with a preview (none: random)\n,gif  a picture or video as a GIF: attach it, or reply to one\nThey all work with / in any chat too (except ,gif), with clip names suggested as you type. Clips over Discord's limit are shrunk first.", 10);
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Server commands", L",purge  delete the last 500 messages in a channel    ,purge 50  the last 50\n,remove  delete every channel and role in your server (asks first)\nOnly the bot's owner can use these. The bot needs more rights for them: press Give rights and pick your server.", 134);
+            r = Row(u, x, ry, w, L"Server commands", L",purge  delete the last 500 messages in a channel    ,purge 50  the last 50\n,remove  delete every channel and role in your server (asks first)\nOnly you can use these: the account signed in to Discord on this PC, or the bot's owner. The bot needs more rights for them: press Give rights and pick your server.", 134);
             if (!dry && u.Button(Ui::Id(L"bot-rights"), r, L"Give rights")) OpenWithShell(server + L"268561424");   // the same, and manage messages, channels and roles
         });
     }

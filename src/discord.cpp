@@ -153,9 +153,12 @@ std::vector<std::string> DiscordLocalUsers() { std::lock_guard<std::mutex> l(g_u
 
 bool DiscordProbeUser() {   // a quick handshake just to see who's signed in (for when the profile status is off)
     { std::lock_guard<std::mutex> l(G().m); if (G().started && G().want.on) return false; }   // the status connection learns it
+    static std::atomic<int64_t> next{0}; static std::atomic<bool> ok{false};   // Discord lets the third one in a row wait 30 s: until then, the last answer
+    int64_t due = next, now = GetTickCount64();
+    if (now < due || !next.compare_exchange_strong(due, now + 30000)) return ok;
     Pipe p;
     std::string r;
-    bool ok = p.Open() && p.Send(0, std::string("{\"v\":1,\"client_id\":\"") + kAppId + "\"}") && p.Recv(&r);
+    ok = p.Open() && p.Send(0, std::string("{\"v\":1,\"client_id\":\"") + kAppId + "\"}") && p.Recv(&r);
     p.Close();
     if (ok) LearnUser(r);
     return ok;
