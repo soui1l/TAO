@@ -714,7 +714,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (FAILED(app.StartEngine())) return 3;
         int rc = 0;
         if (mode == L"--bench" && argc > 3) rc = Bench(app, _wtoi(argv[2]), argv[3]);
+#ifdef TD_SELFTEST   // only in test builds (build.ps1): people's copies carry no test code
         else if (mode == L"--selftest" && argc > 2) rc = SelfTest(app, argv[2]);
+#endif
         app.StopEngine();
         MFShutdown();
         Log("TAO exit %d", rc);

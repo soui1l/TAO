@@ -148,7 +148,7 @@ so it also builds with MSVC.
 - **Updates** (`src/update.cpp`): a button in Settings > General > About, never by itself. Reads the latest GitHub release, downloads its
   `tone-deaf-setup.exe`, checks GitHub's SHA-256 for it, and runs it with `/update`.
 - **Installer** (`src/setup.cpp`): per-user, no admin, embeds tone-deaf.exe, Start menu + Apps & features entry, uninstall
-  keeps clips.
+  keeps clips (it finishes from a copy in the temp folder, since a running exe can't delete itself). Signing: [SIGNING.md](SIGNING.md).
 
 ## What exists vs what's not built
 

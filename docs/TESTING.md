@@ -16,7 +16,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1 -Out build\dev\tone-deaf.exe
 Start-Process build\dev\tone-deaf.exe -ArgumentList '--selftest', "$PWD\build\dev\selftest.txt" -Wait; Get-Content build\dev\selftest.txt
 ```
 
-Takes about a minute. Exit code 0 only if every line is PASS. About 36 checks:
+Only test copies have it: a build into `dist` leaves the self-test out. Takes about a minute. Exit code 0 only if every line is PASS. About 36 checks:
 - hotkey parsing (keys, mouse buttons, numpad), settings save/load round trip, game profiles
 - instant replay: clip saved, readable by Windows' demuxer, 5–6.2 s long, frame rate within 10 % of the setting,
   right number of audio tracks, at most 2 % dropped frames

@@ -8,6 +8,7 @@
 #include <shlobj.h>
 #include <tlhelp32.h>
 #include <string>
+#include "version.h"
 
 static const wchar_t* kUninstKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\tone-deaf";
 static const wchar_t* kOldUninstKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TAO";   // before 0.2.1
@@ -117,7 +118,7 @@ static int Install() {
     HKEY k;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, kUninstKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
         SetStr(k, L"DisplayName", L"tone deaf");
-        SetStr(k, L"DisplayVersion", L"0.3.3");
+        SetStr(k, L"DisplayVersion", L"" TD_VERSION_STR);
         SetStr(k, L"Publisher", L"tone deaf");
         SetStr(k, L"DisplayIcon", exe);
         SetStr(k, L"InstallLocation", g_dir);
@@ -134,6 +135,23 @@ static int Install() {
     return 0;
 }
 
+// Deletes files (wildcards too) or a folder inside the install folder.
+static void Remove(const wchar_t* what) {
+    std::wstring from = g_dir + L"\\" + what + L'\0';   // a list ends with two zeros
+    SHFILEOPSTRUCTW op{};
+    op.wFunc = FO_DELETE; op.pFrom = from.c_str(); op.fFlags = FOF_NO_UI | FOF_FILESONLY;
+    SHFileOperationW(&op);
+}
+
+// Windows can't delete an exe that is running, so uninstall.exe carries on from a copy in the temp folder, which
+// Windows empties by itself.
+static bool ContinueFromTemp(const wchar_t* args) {
+    wchar_t self[MAX_PATH], tmp[MAX_PATH]; GetModuleFileNameW(nullptr, self, MAX_PATH); GetTempPathW(MAX_PATH, tmp);
+    if (lstrcmpiW(self, (g_dir + L"\\uninstall.exe").c_str())) return false;   // this is the copy (or the setup exe)
+    std::wstring copy = std::wstring(tmp) + L"tone-deaf-uninstall.exe";
+    return CopyFileW(self, copy.c_str(), FALSE) && (INT_PTR)ShellExecuteW(nullptr, L"open", copy.c_str(), args, tmp, SW_SHOWNORMAL) > 32;
+}
+
 static int Uninstall() {
     if (!Ask(L"Remove tone deaf and its settings?\n\nYour clips and screenshots are kept.")) return 1;
     CloseRunning(g_dir);
@@ -146,12 +164,10 @@ static int Uninstall() {
     }
     // Only files tone deaf itself creates (and the tao names from before 0.2.1); the folder goes only if nothing else is left (e.g. a Clips fallback folder stays).
     for (const wchar_t* f : {L"tone-deaf.exe", L"tone-deaf.ini", L"tone-deaf.log", L"tone-deaf.old.log", L"TAO.exe", L"tao.ini", L"tao.log", L"tao.old.log", L"library.db", L"wgc.json"}) DeleteFileW((g_dir + L"\\" + f).c_str());
-    // This exe is running, so a hidden cmd removes it and the cache once we've exited.
-    std::wstring cmd = L"cmd.exe /c ping -n 3 127.0.0.1 >nul & del /f /q \"" + g_dir + L"\\uninstall.exe\" & del /f /q \"" + g_dir + L"\\clip-sound.*\" & del /f /q \"" + g_dir + L"\\banner.*\" & del /f /q \"" + g_dir + L"\\*hook_*.dll\" & rd /s /q \"" + g_dir +
-                       L"\\cache\" & rd \"" + g_dir + L"\"";
-    STARTUPINFOW si{sizeof(si)}; PROCESS_INFORMATION pi{};
-    wchar_t tmp[MAX_PATH]; GetTempPathW(MAX_PATH, tmp);  // cmd must not sit inside the folder it removes
-    if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, tmp, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+    for (const wchar_t* f : {L"clip-sound.*", L"banner.*", L"*hook_*.dll", L"cache"}) Remove(f);
+    std::wstring self = g_dir + L"\\uninstall.exe";   // the copy that started this one may still be closing
+    for (int i = 0; i < 50 && !DeleteFileW(self.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND; i++) Sleep(100);
+    RemoveDirectoryW(g_dir.c_str());
     Say(L"tone deaf was removed.");
     return 0;
 }
@@ -161,5 +177,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmd, int) {
     g_dir = Known(FOLDERID_LocalAppData) + L"\\Programs\\tone-deaf";
     g_quiet = wcsstr(cmd, L"/S");
     g_update = wcsstr(cmd, L"/update");
-    return wcsstr(cmd, L"/uninstall") ? Uninstall() : Install();
+    if (!wcsstr(cmd, L"/uninstall")) return Install();
+    return ContinueFromTemp(cmd) ? 0 : Uninstall();
 }
