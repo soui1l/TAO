@@ -2,7 +2,8 @@
 // (or a DM with the bot), or "/p clutch" anywhere the app is added (servers, DMs, group chats), posts that clip.
 // The clips on this PC are only for the people whose PC this is: the Discord accounts signed in to the Discord app here, and
 // the bot's owner. Anyone else's / command goes to their own tone deaf, which posts their clip itself (Relay and Listen
-// below). The stats, Roblox and music commands are for everyone.
+// below). The stats, Roblox, music and GIF commands are for everyone. ",remove" and ",purge" delete things in a server: only
+// for the bot's owner, and typed only (no / version).
 // Gateway (WebSocket) and REST over WinHTTP, both built into Windows. Clips over Discord's upload limit are shrunk by a
 // short-lived "tone-deaf.exe --shrink" process, so the recorder never loads video decoders; the stats cards (,val ,dl ,ow) are
 // looked up and drawn by "--card" the same way, so their downloads and drawing never stay in the recorder's memory.
@@ -201,7 +202,7 @@ std::string FileName(const Clip& c) {
     for (wchar_t ch : c.name) if (ch < 128 && (isalnum(ch) || ch == L'-')) o += (char)ch; else if (!o.empty() && o.back() != '_') o += '_';
     while (!o.empty() && o.back() == '_') o.pop_back();
     std::wstring ext = Low(c.path.substr(c.path.find_last_of(L'.') + 1));
-    return (o.empty() ? "clip" : o.substr(0, 80)) + (ext == L"mp3" ? ".mp3" : ext == L"png" ? ".png" : ".mp4");   // a song preview, a match card, else a clip (shrunk copies are mp4 too)
+    return (o.empty() ? "clip" : o.substr(0, 80)) + (ext == L"mp3" ? ".mp3" : ext == L"png" ? ".png" : ext == L"gif" ? ".gif" : ".mp4");   // a song preview, a match card, a GIF, else a clip (shrunk copies are mp4 too)
 }
 std::wstring Dur(double s) { wchar_t b[16]; swprintf(b, 16, L"%d:%02d", (int)s / 60, (int)s % 60); return b; }
 std::wstring When(int64_t ft) {
@@ -234,7 +235,7 @@ std::string Unprotect(const std::wstring& blob) {
 
 // ---------------------------------------------------------------- one run of the bot (a new one when the token changes)
 constexpr const char* kBoundary = "taoClipBot9f3a7c2e";
-const wchar_t* kNames[] = {L"cmds", L"p", L"list", L"game", L"val", L"dl", L"ow", L"roblox", L"music"};
+const wchar_t* kNames[] = {L"cmds", L"p", L"list", L"game", L"val", L"dl", L"ow", L"roblox", L"music", L"gif", L"purge", L"remove"};
 
 struct Bot {
     std::string token, app, me, owner;
@@ -245,10 +246,19 @@ struct Bot {
     std::map<std::string, std::vector<std::wstring>> lists;   // user -> the clips of their last list, for ",p 3"
     std::set<std::string> answered;   // the friend side: interaction tokens already taken, so each /p is answered once
     std::atomic<double> limit{20e6};   // Discord's upload limit here (learned: drops to 10 MB if Discord says it's smaller)
+#ifdef TD_SELFTEST
+    std::function<int(const std::string& method, const std::string& path, const std::string& body, std::string* out)> fake;   // stands in for Discord
+#endif
 
     void Status(const std::wstring& s) { if (!stop) SetStatus(s); }
-    void Wait(int ms) { std::unique_lock<std::mutex> l(m); cv.wait_for(l, std::chrono::milliseconds(ms), [&] { return stop.load(); }); }
+    void Wait(int ms) {
+#ifdef TD_SELFTEST
+        if (fake) return;
+#endif
+        std::unique_lock<std::mutex> l(m); cv.wait_for(l, std::chrono::milliseconds(ms), [&] { return stop.load(); });
+    }
     void Stop() { std::lock_guard<std::mutex> l(m); stop = true; if (ws) { WinHttpCloseHandle(ws); ws = nullptr; } cv.notify_all(); }
+    bool Owner(const std::string& user) { std::lock_guard<std::mutex> l(m); return !user.empty() && user == owner; }   // nobody until Discord has said who it is
     bool Allowed(const std::string& user) {
         if (user.empty()) return false;
         { std::lock_guard<std::mutex> l(m); if (user == owner) return true; }
@@ -268,6 +278,9 @@ struct Bot {
     // One HTTPS call to discord.com/api. A file is streamed between head and tail (multipart), never held in memory.
     int Rest(const char* method, const std::string& path, const std::string& body, std::string* out = nullptr,
              const std::wstring& file = L"", const std::string& tail = "") {
+#ifdef TD_SELFTEST
+        if (fake) return fake(method, path, body, out);
+#endif
         for (int attempt = 0; attempt < 2; attempt++) {
             int code = 0; std::string resp;
             HINTERNET c = WinHttpConnect(ses, L"discord.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
@@ -300,6 +313,13 @@ struct Bot {
             return code;
         }
         return 0;
+    }
+
+    // One of many calls in a row: waits as long as Discord asks (Rest alone gives up after one wait).
+    int Patient(const char* method, const std::string& path, const std::string& body = "") {
+        int code = 0;
+        for (int i = 0; i < 20 && !stop && (code = Rest(method, path, body)) == 429; i++) {}
+        return code;
     }
 
     // A GET (or a POST of JSON) to another site: Valorant stats, Roblox, songs. to_file: the answer goes there.
@@ -364,7 +384,7 @@ struct Bot {
             fname = Js(fname);
             std::string head = std::string("--") + kBoundary + "\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n" +
                                (card.empty() ? json : card) + ",\"attachments\":[{\"id\":0,\"filename\":" + fname + "}]}\r\n--" + kBoundary +
-                               "\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=" + fname + "\r\nContent-Type: " + (ext == "mp3" ? "audio/mpeg" : ext == "png" ? "image/png" : "video/mp4") + "\r\n\r\n";
+                               "\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=" + fname + "\r\nContent-Type: " + (ext == "mp3" ? "audio/mpeg" : ext == "png" ? "image/png" : ext == "gif" ? "image/gif" : "video/mp4") + "\r\n\r\n";
             std::string resp;
             uint64_t sent = FileSize(file);
             int code = Rest(method, path, head, &resp, file, std::string("\r\n--") + kBoundary + "--\r\n");
@@ -396,7 +416,7 @@ std::string EmbedJson(const Embed& e) {   // within Discord's limits (256 / 4096
     if (!e.footer.empty()) put("footer", "{\"text\":" + cut(e.footer, 2048) + "}");
     return "{" + o + "}";
 }
-std::string Msg(const Embed& e) { return "{\"embeds\":[" + EmbedJson(e) + "],\"allowed_mentions\":{\"parse\":[]}"; }   // without its closing brace
+std::string Msg(const Embed& e) { std::string j = EmbedJson(e); return "{\"embeds\":[" + (j == "{}" ? "" : j) + "],\"allowed_mentions\":{\"parse\":[]}"; }   // without its closing brace
 // A clip as one framed post (Discord's "Components V2"): name, the video, then game, length, quality and when it was saved.
 // The time is Discord's own, so everyone reads it in their time zone. Without its closing brace, like Msg.
 std::string ClipCard(const Clip& c) {
@@ -1139,6 +1159,131 @@ Reply Music(Bot& b, const std::wstring& arg) {   // a song (Deezer's public API,
     return r;
 }
 
+// ---------------------------------------------------------------- ,gif
+struct Media { std::string url; double size = 0; };
+Media FindMedia(const J& m) {   // the picture or video in a message, else in the one it replies to
+    auto on_discord = [](const std::string& u) {   // only Discord's own copies: a message can't send this PC to other addresses
+        if (u.rfind("https://", 0) != 0) return false;
+        std::string h = u.substr(8, u.find('/', 8) - 8), end = ".discordapp.net";
+        return h == "cdn.discordapp.com" || h == "media.discordapp.net" || (h.rfind("images-ext-", 0) == 0 && h.size() > end.size() && h.compare(h.size() - end.size(), end.size(), end) == 0);
+    };
+    auto take = [&](const J& x) {
+        const std::string& type = x["content_type"].s;
+        if (type.empty() ? x["height"].n <= 0 : type.rfind("image/", 0) != 0 && type.rfind("video/", 0) != 0) return Media{};
+        for (const char* k : {"url", "proxy_url"}) if (on_discord(x[k].s)) return Media{x[k].s, x["size"].n};
+        return Media{};
+    };
+    std::function<Media(const J&)> parts = [&](const J& c) {   // a framed post, like the clips this bot posts
+        Media r = take(c["media"]);
+        for (const char* k : {"items", "components"}) for (auto& x : c[k].a) if (r.url.empty()) r = parts(x);
+        return r;
+    };
+    Media r;
+    for (auto& a : m["attachments"].a) if (r.url.empty()) r = take(a);
+    if (r.url.empty()) r = parts(m);
+    for (auto& e : m["embeds"].a) for (const char* k : {"video", "image", "thumbnail"}) if (r.url.empty()) r = take(e[k]);
+    for (auto& f : m["message_snapshots"].a) if (r.url.empty()) r = FindMedia(f["message"]);   // a forwarded message
+    if (r.url.empty() && m["referenced_message"].t == J::Obj) r = FindMedia(m["referenced_message"]);
+    return r;
+}
+
+Reply Gif(Bot& b, const J& d) {
+    Media m = FindMedia(d);
+    if (m.url.empty()) return Say(L"Attach a picture or video to `,gif`, or reply to one with `,gif`.");
+    if (m.size > 32e6) return Say(L"That file is too big. The limit is 32 MB.");
+    static std::mutex one;   // anyone can ask, and the game comes first: one at a time
+    std::unique_lock<std::mutex> l(one, std::try_to_lock);
+    if (!l) return Say(L"Still making another GIF. Try again in a moment.");
+    std::string file = m.url.substr(0, m.url.find('?')), ext;
+    file = file.substr(file.rfind('/') + 1);
+    size_t dot = file.rfind('.');
+    if (dot != std::string::npos) { ext = file.substr(dot); file.resize(dot); }
+    if (ext.size() < 2 || ext.size() > 6 || !std::all_of(ext.begin() + 1, ext.end(), [](unsigned char ch) { return isalnum(ch) != 0; })) ext = ".bin";   // it goes into a file name here
+    if (Low(W(ext)) == L".gif") return Say(L"That's already a GIF.");
+    std::wstring in = TempFile(W(ext).c_str()), out = TempFile(L".gif");
+    Reply r;
+    if (int code = b.Web(m.url, nullptr, "", "", in); code != 200) r = Say(Failed(L"Discord's file server", code));
+    else if (Bot::Helper(L"--gif \"" + in + L"\" \"" + out + L"\" 9500000", 300000) && FileSize(out) > 0) { r.clip.path = out; r.clip.name = W(file); r.temp = true; }   // fits the smallest upload limit
+    else r = Say(L"Couldn't turn that file into a GIF.");
+    DeleteFileW(in.c_str());
+    if (!r.temp) DeleteFileW(out.c_str());
+    return r;
+}
+
+// ---------------------------------------------------------------- ,purge and ,remove: only the bot's owner (OnMessage checks)
+void Tell(Bot& b, const std::string& channel, const std::wstring& t) { b.Rest("POST", "/channels/" + channel + "/messages", Oops(t)); }
+
+void Purge(Bot& b, const J& d, const BotCmd& c) {   // the newest messages above the command, then the command itself
+    const std::string &channel = d["channel_id"].s, &me = d["id"].s, path = "/channels/" + channel + "/messages";
+    int want = BotPurgeCount(c.arg), seen = 0, done = 0;
+    if (!want) return Tell(b, channel, L"`,purge` deletes the last 500 messages here. `,purge 50` deletes the last 50 (500 at most).");
+    std::string before = me, out;
+    while (seen < want && !b.stop) {
+        if (b.Rest("GET", path + "?limit=" + std::to_string(std::min(100, want - seen)) + "&before=" + before, "", &out) != 200) break;
+        std::vector<std::string> fresh, old;
+        for (auto& m : ParseJson(out).a) { before = m["id"].s; (BotBulkOk(before, me) ? fresh : old).push_back(before); }
+        if (fresh.empty() && old.empty()) break;   // the top of the channel
+        seen += (int)(fresh.size() + old.size());
+        int code = 0;
+        if (fresh.size() > 1) {
+            std::string ids;
+            for (auto& id : fresh) ids += (ids.empty() ? "\"" : ",\"") + id + "\"";
+            code = b.Patient("POST", path + "/bulk-delete", "{\"messages\":[" + ids + "]}");
+            if (code == 204) { done += (int)fresh.size(); fresh.clear(); }
+        }
+        if (code == 403) break;
+        fresh.insert(fresh.end(), old.begin(), old.end());   // over two weeks old (or refused together): one by one, which Discord slows down
+        for (auto& id : fresh) if (!b.stop) done += b.Patient("DELETE", path + "/" + id) == 204;
+        if (!done) break;   // no rights here
+    }
+    if (!done) return Tell(b, channel, L"Nothing deleted. Either there are no messages above, or the bot needs **Manage Messages** and **Read Message History** in this channel.");
+    Log("bot: ,purge deleted %d messages", done);
+    b.Patient("DELETE", path + "/" + me);
+    if (b.Rest("POST", path, Oops(L"Deleted " + N(done) + (done == 1 ? L" message." : L" messages.")), &out) != 200) return;
+    b.Wait(5000);
+    b.Patient("DELETE", path + "/" + ParseJson(out)["id"].s);
+}
+
+void Remove(Bot& b, const J& d, const BotCmd& c) {   // every channel and role of the owner's own server. ",remove" says what would go, ",remove yes" does it
+    const std::string &guild = d["guild_id"].s, server = "/guilds/" + guild;
+    std::string here = d["channel_id"].s, out;
+    if (guild.empty()) return Tell(b, here, L"`,remove` only works in a server.");
+    if (b.Rest("GET", server, "", &out) != 200) return Tell(b, here, L"The bot has to be a member of this server first.");
+    J g = ParseJson(out);
+    if (g["owner_id"].s != d["author"]["id"].s) return Tell(b, here, L"`,remove` only works in a server you own.");
+    bool sure = true;   // Discord answered every question about what is there
+    auto channels = [&] { std::vector<std::string> v; if (b.Rest("GET", server + "/channels", "", &out) != 200) sure = false; else for (auto& x : ParseJson(out).a) v.push_back(x["id"].s); return v; };
+    auto roles = [&](const J& list) {   // not @everyone (it has the server's ID), nor roles Discord manages itself: bots, boosts
+        std::vector<std::pair<int, std::string>> v;
+        for (auto& r : list.a) if (r["id"].s != guild && !r["managed"].b) v.push_back({(int)r["position"].n, r["id"].s});
+        std::sort(v.begin(), v.end());   // lowest first: the roles the bot has its rights from go last
+        return v;
+    };
+    auto count = [](size_t n, const wchar_t* what) { return N((double)n) + L" " + what + (n == 1 ? L"" : L"s"); };
+    auto chs = channels(); auto rls = roles(g["roles"]);
+    if (!sure) return Tell(b, here, L"Couldn't get the list of channels from Discord. Nothing was deleted.");
+    std::wstring what = L"**" + count(chs.size(), L"channel") + L"** and **" + count(rls.size(), L"role") + L"**";
+    unsigned long long can = 0;
+    if (b.Rest("GET", "/users/@me/guilds?limit=200", "", &out) == 200) for (auto& x : ParseJson(out).a) if (x["id"].s == guild) can = strtoull(x["permissions"].s.c_str(), nullptr, 10);
+    if (!(can & 8) && (can & 0x10000010) != 0x10000010)   // Administrator, or Manage Channels and Manage Roles
+        return Tell(b, here, L"The bot needs **Manage Channels** and **Manage Roles** in this server. Give its role those in Server Settings > Roles, and drag that role to the top of the list.");
+    if (Low(c.arg) != L"yes")
+        return Tell(b, here, L"This deletes " + what + L" in **" + Md(W(g["name"].s)) + L"**, with every message in them. It can't be undone.\n\nTo go ahead, type `,remove yes`");
+    Log("bot: ,remove: %d channels, %d roles", (int)chs.size(), (int)rls.size());
+    for (auto& id : chs) { if (b.stop) return; b.Patient("DELETE", "/channels/" + id); }
+    auto left = channels();   // what is really still there, not what the answers said
+    if (std::find(left.begin(), left.end(), here) == left.end() && b.Rest("POST", server + "/channels", "{\"name\":\"general\",\"type\":0}", &out) == 201)
+        here = ParseJson(out)["id"].s;   // somewhere to talk again
+    for (auto& r : rls) { if (b.stop) return; b.Patient("DELETE", server + "/roles/" + r.second); }
+    if (b.Rest("GET", server + "/roles", "", &out) != 200) sure = false;
+    size_t rl = roles(ParseJson(out)).size();
+    std::wstring t = !sure ? L"Deleted what I could, but Discord didn't say what is left. Run `,remove` to see." :
+                     left.empty() && !rl ? L"Done: deleted " + what + L"." : L"Done, except for " + count(left.size(), L"channel") + L" and " + count(rl, L"role") + L".";
+    if (!left.empty()) t += L"\nDiscord keeps the rules and updates channels while Community is on: turn it off in Server Settings, then run `,remove yes` again.";
+    if (rl) t += L"\nThe bot can only delete roles below its own: drag its role to the top in Server Settings > Roles, then run `,remove yes` again.";
+    Tell(b, here, t);
+}
+
 // ---------------------------------------------------------------- commands
 Reply Do(Bot& b, const std::string& user, const BotCmd& c, bool slash) {
     std::wstring pre = slash ? L"/" : L",";
@@ -1153,7 +1298,9 @@ Reply Do(Bot& b, const std::string& user, const BotCmd& c, bool slash) {
                       L"dl profile name` rank, win rate, heroes\n`" + pre + L"dl match name` both teams of the last match\n`" + pre +
                       (slash ? L"ow profile" : L"ow") + L" name#1234` Overwatch ranks, win rate, KDA (BattleTag, Steam name or Steam profile link)\n`" + pre +
                       L"ow comp name#1234` the same, competitive only\n`" + pre + L"ow heroes name#1234` most played heroes\n`" + pre +
-                      L"roblox name` avatar and profile link\n\n**Other**\n`" + pre + L"music song` a song with a preview to play (no name: a random one)");
+                      L"roblox name` avatar and profile link\n\n**Other**\n`" + pre + L"music song` a song with a preview to play (no name: a random one)" +
+                      (slash ? L"" : L"\n`,gif` a picture or video as a GIF (attach it, or reply to one)") +
+                      (slash || !b.Owner(user) ? L"" : L"\n\n**Only you**\n`,purge` delete the last 500 messages here (`,purge 50`: the last 50)\n`,remove` delete every channel and role in your server"));
         r.e.title = L"tone deaf bot";
         return r;
     }
@@ -1249,6 +1396,7 @@ std::string Choices(const J& d) {   // autocomplete: clips (or games) as the use
 
 bool Slow(const BotCmd& c) { return c.name == L"val" || c.name == L"dl" || c.name == L"ow" || c.name == L"roblox" || c.name == L"music"; }   // asks other sites: can take a few seconds
 bool OwnerOnly(const BotCmd& c) { return c.name == L"p" || c.name == L"list" || c.name == L"game"; }      // about the clips on a PC: only for the person whose PC it is
+bool Deletes(const BotCmd& c) { return c.name == L"purge" || c.name == L"remove"; }   // only for the bot's owner, not everyone who has signed in to Discord on this PC
 
 // ---------------------------------------------------------------- friends' clips: their /p, answered by their own tone deaf
 // The bot passes the command on through ntfy.sh (not stored there: "Cache: no"), on a topic made from the Discord account that
@@ -1370,11 +1518,13 @@ void OnInteraction(std::shared_ptr<Bot> b, J d) {
     if (r.temp) DeleteFileW(r.clip.path.c_str());
 }
 
-void OnMessage(std::shared_ptr<Bot> b, std::string channel, std::string id, std::string user, BotCmd c) {
-    if (OwnerOnly(c) && !b->Allowed(user)) return;   // someone else's ",p": stay quiet (",val" and the rest: anyone)
+void OnMessage(std::shared_ptr<Bot> b, J d, BotCmd c) {
+    const std::string &channel = d["channel_id"].s, &id = d["id"].s, &user = d["author"]["id"].s;
+    if (Deletes(c)) { if (b->Owner(user)) (c.name == L"purge" ? Purge : Remove)(*b, d, c); return; }   // anyone else's: stay quiet
+    if (OwnerOnly(c) && !b->Allowed(user)) return;   // someone else's ",p": the same (",val" and the rest: anyone)
     std::string path = "/channels/" + channel + "/messages";
     b->Rest("POST", "/channels/" + channel + "/typing", "");   // "typing..." while it looks things up or uploads
-    Reply r = Do(*b, user, c, false);
+    Reply r = c.name == L"gif" ? Gif(*b, d) : Do(*b, user, c, false);
     std::string to = ",\"message_reference\":{\"message_id\":\"" + id + "\",\"fail_if_not_exists\":false}", msg = Msg(r.e) + to;
     if (r.clip.path.empty()) { b->Rest("POST", path, msg + "}"); return; }
     std::wstring err;
@@ -1486,8 +1636,7 @@ void Run(std::shared_ptr<Bot> b) {
                         std::thread(OnReady, b).detach();
                     } else if (t == "MESSAGE_CREATE" && !d["author"]["bot"].b) {
                         BotCmd cmd;
-                        std::string user = d["author"]["id"].s;
-                        if (BotParse(W(d["content"].s), &cmd)) std::thread(OnMessage, b, d["channel_id"].s, d["id"].s, user, cmd).detach();
+                        if (BotParse(W(d["content"].s), &cmd)) std::thread(OnMessage, b, d, cmd).detach();
                     } else if (t == "INTERACTION_CREATE") std::thread(OnInteraction, b, d).detach();
                 }
             }
@@ -1572,6 +1721,16 @@ bool BotParse(const std::wstring& text, BotCmd* out) {
     out->name = name;
     out->arg = sp == std::wstring::npos ? L"" : Trim(t.substr(sp + 1));
     return true;
+}
+
+int BotPurgeCount(const std::wstring& arg) {
+    if (arg.empty()) return 500;
+    if (arg.size() > 9 || !std::all_of(arg.begin(), arg.end(), [](wchar_t ch) { return ch >= L'0' && ch <= L'9'; })) return 0;
+    return std::min(500, _wtoi(arg.c_str()));
+}
+bool BotBulkOk(const std::string& id, const std::string& now_id) {   // an ID starts with the time it was made, in ms: Discord deletes in bulk up to 14 days back (an hour less, to be safe)
+    auto ms = [](const std::string& s) { return (long long)(strtoull(s.c_str(), nullptr, 10) >> 22); };
+    return ms(now_id) - ms(id) < (14 * 24 - 1) * 3600000LL;
 }
 
 int BotScore(const std::wstring& name, const std::wstring& query) {
@@ -1661,6 +1820,79 @@ int BotCard(const std::wstring& base, const std::wstring& valorant_key_blob) {
     WinHttpCloseHandle(b.ses);
     return WriteAll(base + L".json", EmbedJson(r.e)) ? 0 : 3;
 }
+
+#ifdef TD_SELFTEST
+// ,purge, ,remove and what ,gif picks, against a pretend Discord that keeps count. "" = all as it should be, else what went wrong.
+std::string BotServerTest() {
+    auto id = [](double days_ago, int n) { return std::to_string(((unsigned long long)((4000 - days_ago) * 86400000.0) << 22) + n); };
+    const std::string cmd = id(0, 1);
+    std::vector<std::string> msgs, chans, roles;   // msgs: newest first
+    std::string said, owner_id = "me", perms = "268435472";
+    int bulk = 0, single = 0; bool made = false;
+    auto b = std::make_shared<Bot>();
+    auto drop = [](std::vector<std::string>& v, const std::string& x) { auto it = std::find(v.begin(), v.end(), x); if (it == v.end()) return false; v.erase(it); return true; };
+    b->fake = [&](const std::string& method, const std::string& path, const std::string& body, std::string* out) {
+        std::string last = path.substr(path.rfind('/') + 1), o = "[";
+        auto item = [&](const std::string& s) { o += (o.size() > 1 ? "," : "") + s; };
+        if (method == "GET" && path.rfind("/channels/", 0) == 0) {
+            size_t max = atoi(path.c_str() + path.find("limit=") + 6), n = 0; std::string before = path.substr(path.find("before=") + 7);
+            for (auto& m : msgs) if (strtoull(m.c_str(), nullptr, 10) < strtoull(before.c_str(), nullptr, 10) && n++ < max) item("{\"id\":\"" + m + "\"}");
+            *out = o + "]"; return 200;
+        }
+        if (last == "bulk-delete") {
+            J ids = ParseJson(body)["messages"];
+            if (ids.a.size() < 2 || ids.a.size() > 100) return 400;
+            for (auto& x : ids.a) if (!BotBulkOk(x.s, cmd)) return 400;
+            for (auto& x : ids.a) drop(msgs, x.s);
+            bulk++; return 204;
+        }
+        if (method == "POST" && last == "messages") { said = ParseJson(body)["embeds"].a[0]["description"].s; if (out) *out = "{\"id\":\"5\"}"; return 200; }
+        if (method == "POST" && last == "channels") { made = true; chans.push_back("new"); *out = "{\"id\":\"new\"}"; return 201; }
+        if (method == "DELETE" && path.find("/messages/") != std::string::npos) { if (drop(msgs, last)) single++; return 204; }
+        if (method == "DELETE" && path.rfind("/channels/", 0) == 0) return last == "rules" ? 400 : drop(chans, last) ? 200 : 404;
+        if (method == "DELETE") return last == "top" ? 403 : drop(roles, last) ? 204 : 404;
+        if (last == "guilds?limit=200") { *out = "[{\"id\":\"g\",\"permissions\":\"" + perms + "\"}]"; return 200; }
+        if (last == "channels") { for (auto& x : chans) item("{\"id\":\"" + x + "\"}"); *out = o + "]"; return 200; }
+        for (auto& x : roles) item("{\"id\":\"" + x + "\",\"position\":1,\"managed\":" + (x == "bot" ? "true" : "false") + "}");
+        *out = last == "roles" ? o + "]" : "{\"name\":\"S\",\"owner_id\":\"" + owner_id + "\",\"roles\":" + o + "]}"; return 200;
+    };
+    auto type = [&](const wchar_t* text, const char* who) {
+        said.clear();
+        BotCmd c;
+        if (BotParse(text, &c)) OnMessage(b, ParseJson("{\"id\":\"" + cmd + "\",\"channel_id\":\"a\",\"guild_id\":\"g\",\"author\":{\"id\":\"" + who + "\"}}"), c);
+    };
+    auto reset = [&] { msgs.clear(); for (int i = 0; i < 620; i++) msgs.push_back(id(i < 250 ? 1 + i / 1000.0 : 20 + i / 1000.0, 0)); chans = {"a", "b", "c"}; roles = {"g", "bot", "r1", "r2"}; bulk = single = 0; made = false; };
+    reset();
+    type(L",purge", "me"); type(L",remove yes", "me"); type(L",remove yes", "");
+    if (msgs.size() != 620 || chans.size() != 3 || !said.empty()) return "worked before the owner was known";
+    b->owner = "me";
+    type(L",purge", "friend"); type(L",remove", "friend"); type(L",remove yes", "friend");
+    if (msgs.size() != 620 || chans.size() != 3 || roles.size() != 4 || !said.empty()) return "someone else could use them";
+    type(L",purge all", "me");
+    if (msgs.size() != 620) return ",purge with a wrong number deleted something";
+    type(L",remove", "me");
+    if (chans.size() != 3 || roles.size() != 4 || said.find("**3 channels** and **2 roles**") == std::string::npos) return ",remove didn't ask first: " + said;
+    owner_id = "other"; type(L",remove yes", "me"); owner_id = "me";
+    if (chans.size() != 3 || roles.size() != 4) return ",remove worked in someone else's server";
+    perms = "16"; type(L",remove yes", "me"); perms = "268435472";
+    if (chans.size() != 3 || roles.size() != 4) return ",remove started without the rights to finish";
+    type(L",purge 3", "me");
+    if (msgs.size() != 617 || msgs[0] != id(1 + 3 / 1000.0, 0)) return ",purge 3 left " + std::to_string(msgs.size());
+    reset(); type(L",purge", "me");
+    if (msgs.size() != 120 || bulk != 3 || single != 250 || said != "Deleted 500 messages.") return ",purge left " + std::to_string(msgs.size()) + ", bulk " + std::to_string(bulk) + ", single " + std::to_string(single) + ": " + said;
+    type(L",remove YES", "me");
+    if (!made || chans != std::vector<std::string>{"new"} || roles != std::vector<std::string>{"g", "bot"} || said.find("Done: deleted") != 0) return ",remove yes: " + said;
+    reset(); chans.push_back("rules"); roles.push_back("top"); type(L",remove yes", "me");
+    if (chans.size() != 2 || roles.size() != 3 || said.find("except for 1 channel and 1 role.") == std::string::npos) return ",remove yes with leftovers: " + said;
+    auto pick = [](const char* json) { return FindMedia(ParseJson(json)).url; };
+    if (pick(R"({"attachments":[{"content_type":"text/plain","url":"https://cdn.discordapp.com/a.txt"},{"content_type":"video/mp4","url":"https://cdn.discordapp.com/a.mp4"}],"referenced_message":{"attachments":[{"content_type":"image/png","url":"https://cdn.discordapp.com/b.png"}]}})") != "https://cdn.discordapp.com/a.mp4") return ",gif: attachment";
+    if (pick(R"({"attachments":[],"referenced_message":{"components":[{"type":17,"components":[{"type":10},{"type":12,"items":[{"media":{"content_type":"video/mp4","url":"https://cdn.discordapp.com/c.mp4"}}]}]}]}})") != "https://cdn.discordapp.com/c.mp4") return ",gif: reply to a clip";
+    if (pick(R"({"embeds":[{"image":{"url":"https://example.com/x.png","proxy_url":"https://images-ext-1.discordapp.net/x.png","height":5}}]})") != "https://images-ext-1.discordapp.net/x.png") return ",gif: linked picture";
+    for (const char* bad : {"https://example.com/x.png", "http://cdn.discordapp.com/x.png", "https://cdn.discordapp.com@example.com/x.png", "https://cdn.discordapp.com.example.com/x.png", "https://images-ext-1.example.com/x.png"})
+        if (!pick(("{\"attachments\":[{\"content_type\":\"image/png\",\"url\":\"" + std::string(bad) + "\"}]}").c_str()).empty()) return ",gif would open " + std::string(bad);
+    return "";
+}
+#endif
 
 // ---------------------------------------------------------------- for the updater (src/update.cpp): same HTTPS and JSON code
 int WebGet(const std::string& url, std::string* out) {

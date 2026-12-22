@@ -384,6 +384,10 @@ int SelfTest(App& a, const std::wstring& out) {
         check(rel(link, "\"sha256:" + hex + "\"") && uv == L"0.10.0" && uu == link && us == hex && !rel(link, "null") && !rel("https://example.com/x.exe", "\"sha256:" + hex + "\""),
               "updater: reads a GitHub release, refuses one without a checksum or from elsewhere", 0);
         check(NewerVersion(L"0.10.0", L"0.9.3") && !NewerVersion(L"0.3.1", L"0.3.1") && !NewerVersion(L"0.3.0", L"0.3.1") && !NewerVersion(L"x", L"0.3.1"), "updater: compares versions", 0);
+        std::string srv = BotServerTest();
+        if (!srv.empty()) Log("server test: %s", srv.c_str());
+        check(srv.empty() && BotPurgeCount(L"") == 500 && BotPurgeCount(L"50") == 50 && BotPurgeCount(L"9999") == 500 && !BotPurgeCount(L"0") && !BotPurgeCount(L"-5") && !BotPurgeCount(L"all"),
+              "clip bot: ,purge and ,remove delete what they should, only for the owner; ,gif only opens Discord's files", 0);
         std::wstring blob = BotProtectToken(L"MTU4.abc.def");
         check(blob.rfind(L"dpapi:", 0) == 0 && blob.find(L"MTU4") == std::wstring::npos && BotUnprotectToken(blob) == "MTU4.abc.def", "clip bot: the token is stored encrypted and reads back", 0);
         std::wstring out = T + L"tao_selftest_shrink.mp4";
@@ -396,6 +400,11 @@ int SelfTest(App& a, const std::wstring& out) {
         }
         WIN32_FILE_ATTRIBUTE_DATA fa{}; double mb = GetFileAttributesExW(out.c_str(), GetFileExInfoStandard, &fa) ? fa.nFileSizeLow / 1e6 : 0;
         check(rc == 0 && mb > 0 && mb <= 0.8, "clip bot: a clip over the limit is shrunk to fit, by the helper process", mb);
+        DeleteFileW(out.c_str());
+        out = T + L"tao_selftest.gif";
+        int grc = MakeGif(path, out, 9.5e6);
+        mb = GetFileAttributesExW(out.c_str(), GetFileExInfoStandard, &fa) ? fa.nFileSizeLow / 1e6 : 0;
+        check(grc == 0 && mb > 0 && mb <= 9.5, "clip bot: a clip becomes a GIF that fits Discord's limit", mb);
         DeleteFileW(out.c_str());
     }
 

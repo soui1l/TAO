@@ -1179,7 +1179,7 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip, const st
     }
     {   // the clip bot section, as only the owner's PC shows it
         g_page = page::kSettings; page::SettingsTab(9); page::SettingsOwnerPreview(true);
-        SetWindowPos(g_wnd, nullptr, 0, 0, 1320, 1200, SWP_NOMOVE | SWP_NOZORDER);   // the whole section
+        SetWindowPos(g_wnd, nullptr, 0, 0, 1320, 1900, SWP_NOMOVE | SWP_NOZORDER);   // the whole section
         shoot(L"settings_discord_owner", 6);
         SetWindowPos(g_wnd, nullptr, 0, 0, 1320, 860, SWP_NOMOVE | SWP_NOZORDER);
         page::SettingsOwnerPreview(false); page::SettingsTab(0);

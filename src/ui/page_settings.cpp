@@ -776,20 +776,27 @@ void SettingsPage(Ctx& pc) {
                 L"There's no HenrikDev key (HDEV-...) on the clipboard.", L"Valorant key saved (and cleared from the clipboard)");
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Add the bot", L"To a server, or to your apps for /p in any chat. Only you can use the commands (your Discord accounts on this PC, and the bot's owner): they post the clips on this PC.", 298);
+            const std::wstring auth = L"https://discord.com/oauth2/authorize?client_id=" + AppId(), server = auth + L"&integration_type=0&scope=bot+applications.commands&permissions=";
+            const std::wstring invite = server + L"117760";   // see channels, send, embed links, attach files, read history: nothing an admin would mind
             if (!dry) {
-                std::wstring auth = L"https://discord.com/oauth2/authorize?client_id=" + AppId();   // permissions: see channels, send, attach files, read history
-                if (u.Button(Ui::Id(L"bot-server"), {r.x, r.y, 150, r.h}, L"Add to a server")) OpenWithShell(auth + L"&scope=bot+applications.commands&permissions=101376&integration_type=0");
+                if (u.Button(Ui::Id(L"bot-server"), {r.x, r.y, 150, r.h}, L"Add to a server")) OpenWithShell(invite);
                 if (u.Button(Ui::Id(L"bot-apps"), {r.x + 158, r.y, 140, r.h}, L"Add to my apps")) OpenWithShell(auth + L"&scope=applications.commands&integration_type=1");
             }
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Developer Portal", L"Turn on Message Content (Bot page) and User Install (Installation page). Turn off Public Bot so only you can add it to servers.", 134);
+            r = Row(u, x, ry, w, L"Someone else's server", L"If only you can see your clips there, that server blocks apps it hasn't added. Send its admin this invite: once the bot is added, everyone sees them.", 134);
+            if (!dry && u.Button(Ui::Id(L"bot-invite"), r, L"Copy invite")) { CopyText(u.Hwnd(), invite); u.Toast(L"Invite copied. Send it to an admin of that server"); }
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Developer Portal", L"Turn on Message Content and Public Bot (Bot page), and User Install (Installation page). Without Public Bot, only you can add the bot to servers.", 134);
             if (!dry && u.Button(Ui::Id(L"bot-portal"), r, L"Open portal")) OpenWithShell(L"https://discord.com/developers/applications/" + AppId() + L"/bot");
             Divider(u, x, ry, w);
             Row(u, x, ry, w, L"Useful commands", L",cmds  every command    ,p name  post a clip (no name: your newest)    ,list words  find clips, then ,p 2    ,game name  your newest clip from a game", 10);
             Divider(u, x, ry, w);
             Row(u, x, ry, w, L"Game commands", L",val name#tag  last 10 matches    ,val profile name#tag  rank, win rate, KDA    ,val match name#tag  last match scoreboard\n,dl name  last 10 Deadlock matches    ,dl profile name  rank, win rate, heroes    ,dl match name  both teams (Steam name, ID or profile link)\n,ow name#1234  Overwatch ranks, win rate, KDA    ,ow comp name#1234  competitive only    ,ow heroes name#1234  most played (BattleTag or Steam name)\n,roblox name  avatar and profile link", 10);
             Divider(u, x, ry, w);
-            Row(u, x, ry, w, L"Other commands", L",music song  a song with a preview (none: random)\nThey all work with / in any chat too, with clip names suggested as you type. Clips over Discord's limit are shrunk first.", 10);
+            Row(u, x, ry, w, L"Other commands", L",music song  a song with a preview (none: random)\n,gif  a picture or video as a GIF: attach it, or reply to one\nThey all work with / in any chat too (except ,gif), with clip names suggested as you type. Clips over Discord's limit are shrunk first.", 10);
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Server commands", L",purge  delete the last 500 messages in a channel    ,purge 50  the last 50\n,remove  delete every channel and role in your server (asks first)\nOnly the bot's owner can use these. The bot needs more rights for them: press Give rights and pick your server.", 134);
+            if (!dry && u.Button(Ui::Id(L"bot-rights"), r, L"Give rights")) OpenWithShell(server + L"268561424");   // the same, and manage messages, channels and roles
         });
     }
 

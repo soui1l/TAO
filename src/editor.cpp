@@ -8,6 +8,7 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <shlobj.h>
+#include <wincodec.h>
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -64,6 +65,12 @@ static bool InOrder(const std::wstring& path) {
     return last >= 0;
 }
 
+// A video's size as it is shown: phones store upright videos lying down, and Windows turns the frames when it decodes them.
+static void ShownSize(IMFMediaType* t, UINT32* w, UINT32* h) {
+    MFGetAttributeSize(t, MF_MT_FRAME_SIZE, w, h);
+    if (MFGetAttributeUINT32(t, MF_MT_VIDEO_ROTATION, 0) % 180 == 90) std::swap(*w, *h);
+}
+
 class VReader {
 public:
     ~VReader() { if (r_) { cur_smp_.Reset(); next_smp_.Reset(); r_.Reset(); GiveBack(dev_.Get()); } }
@@ -84,7 +91,7 @@ public:
         ComPtr<IMFMediaType> nt;
         if (FAILED(r_->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &nt))) return false;
         UINT32 w = 0, h = 0, fn = 60, fd = 1;
-        MFGetAttributeSize(nt.Get(), MF_MT_FRAME_SIZE, &w, &h);
+        ShownSize(nt.Get(), &w, &h);
         MFGetAttributeRatio(nt.Get(), MF_MT_FRAME_RATE, &fn, &fd);
         fps_ = fd ? (double)fn / fd : 60;
         src_w_ = (int)w; src_h_ = (int)h;
@@ -432,12 +439,87 @@ bool ProbeSource(const std::wstring& path, SourceInfo* o) {
         GUID major; t->GetGUID(MF_MT_MAJOR_TYPE, &major);
         if (major == MFMediaType_Audio) o->audio_tracks++;
         else if (major == MFMediaType_Video && !o->width) {
-            UINT32 w, h, n = 0, d = 1;
-            MFGetAttributeSize(t.Get(), MF_MT_FRAME_SIZE, &w, &h); MFGetAttributeRatio(t.Get(), MF_MT_FRAME_RATE, &n, &d);
+            UINT32 w = 0, h = 0, n = 0, d = 1;
+            ShownSize(t.Get(), &w, &h); MFGetAttributeRatio(t.Get(), MF_MT_FRAME_RATE, &n, &d);
             o->width = (int)w; o->height = (int)h; o->fps = d ? (float)n / d : 0;
         }
     }
     return o->duration > 0;
+}
+
+// ============================================================ GIFs (the clip bot's ,gif)
+
+// Writes `frames` pictures (0: `still`) as one GIF that loops, `cs` hundredths of a second each. Stops early once it's over
+// `limit`: *at is then the share that fitted.
+static HRESULT WriteGif(IWICImagingFactory* f, const std::wstring& out, IWICBitmapSource* still, VReader* v, int frames, int cs, double limit, double* at) {
+    ComPtr<IWICStream> st; ComPtr<IWICBitmapEncoder> enc; ComPtr<IWICMetadataQueryWriter> q;
+    HR(f->CreateStream(&st)); HR(st->InitializeFromFilename(out.c_str(), GENERIC_WRITE));
+    HR(f->CreateEncoder(GUID_ContainerFormatGif, nullptr, &enc)); HR(enc->Initialize(st.Get(), WICBitmapEncoderNoCache));
+    PROPVARIANT pv; PropVariantInit(&pv);
+    if (!still) {   // loop forever
+        BYTE app[] = {'N','E','T','S','C','A','P','E','2','.','0'}, data[] = {3, 1, 0, 0, 0};
+        HR(enc->GetMetadataQueryWriter(&q));
+        pv.vt = VT_UI1 | VT_VECTOR; pv.caub = {sizeof app, app}; HR(q->SetMetadataByName(L"/appext/Application", &pv));
+        pv.caub = {sizeof data, data}; HR(q->SetMetadataByName(L"/appext/Data", &pv));
+    }
+    std::vector<uint8_t> px;
+    for (int i = 0; i < std::max(1, frames); i++) {
+        ComPtr<IWICBitmapSource> src = still;
+        if (!still) {
+            if (!v->At(i * cs / 100.0, &px)) return E_FAIL;
+            ComPtr<IWICBitmap> bmp;
+            HR(f->CreateBitmapFromMemory(v->W(), v->H(), GUID_WICPixelFormat32bppBGR, v->W() * 4, (UINT)px.size(), px.data(), &bmp));
+            src = bmp;
+        }
+        UINT w, h, n = 0; HR(src->GetSize(&w, &h));
+        ComPtr<IWICPalette> pal; HR(f->CreatePalette(&pal));
+        HR(pal->InitializeFromBitmap(src.Get(), 256, still != nullptr));
+        ComPtr<IWICFormatConverter> cv; HR(f->CreateFormatConverter(&cv));
+        HR(cv->Initialize(src.Get(), GUID_WICPixelFormat8bppIndexed, still ? WICBitmapDitherTypeErrorDiffusion : WICBitmapDitherTypeNone, pal.Get(), 50, WICBitmapPaletteTypeCustom));   // dithering a video makes it a lot bigger
+        ComPtr<IWICBitmapFrameEncode> fr; ComPtr<IWICMetadataQueryWriter> fq;
+        HR(enc->CreateNewFrame(&fr, nullptr)); HR(fr->Initialize(nullptr)); HR(fr->SetSize(w, h));
+        WICPixelFormatGUID pf = GUID_WICPixelFormat8bppIndexed; HR(fr->SetPixelFormat(&pf)); HR(fr->SetPalette(pal.Get()));
+        HR(fr->GetMetadataQueryWriter(&fq));
+        pv.vt = VT_UI2; pv.uiVal = (USHORT)cs; HR(fq->SetMetadataByName(L"/grctlext/Delay", &pv));
+        WICColor col[256];
+        if (still && SUCCEEDED(pal->GetColors(256, col, &n))) for (UINT k = 0; k < n; k++) if (!(col[k] >> 24)) {   // see-through parts stay see-through
+            pv.vt = VT_BOOL; pv.boolVal = VARIANT_TRUE; HR(fq->SetMetadataByName(L"/grctlext/TransparencyFlag", &pv));
+            pv.vt = VT_UI1; pv.bVal = (BYTE)k; HR(fq->SetMetadataByName(L"/grctlext/TransparentColorIndex", &pv));
+            break;
+        }
+        HR(fr->WriteSource(cv.Get(), nullptr)); HR(fr->Commit());
+        ULARGE_INTEGER pos{}; LARGE_INTEGER zero{}; st->Seek(zero, STREAM_SEEK_CUR, &pos);
+        if ((double)pos.QuadPart > limit) { *at = (i + 1.0) / std::max(1, frames); return S_FALSE; }
+    }
+    HR(enc->Commit());
+    return S_OK;
+}
+
+// tone-deaf.exe --gif <in> <out> <bytes>: a picture, or the first 30 s of a video, as a GIF that fits (a smaller picture if it has to be).
+// ponytail: every frame is stored whole. Storing only what changed would allow a bigger picture for videos that hardly move.
+int MakeGif(const std::wstring& in, const std::wstring& out, double limit) {
+    ComPtr<IWICImagingFactory> f; ComPtr<IWICBitmapDecoder> d; ComPtr<IWICBitmapFrameDecode> pic; ComPtr<IWICFormatConverter> cv;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f)))) return 2;
+    SourceInfo si; UINT pw = 0, ph = 0;
+    bool still = SUCCEEDED(f->CreateDecoderFromFilename(in.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &d)) && SUCCEEDED(d->GetFrame(0, &pic));
+    if (still) {
+        if (FAILED(f->CreateFormatConverter(&cv)) || FAILED(cv->Initialize(pic.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) || FAILED(cv->GetSize(&pw, &ph))) return 2;
+    } else if (!ProbeSource(in, &si) || si.width <= 0 || si.height <= 0) return 2;
+    else { pw = si.width; ph = si.height; }
+    double dur = std::min(si.duration, 30.0);
+    int cs = dur > 10 ? 10 : 7, frames = still ? 0 : std::max(1, (int)(dur * 100 / cs));   // 14 frames a second, 10 when it's long
+    double scale = std::min(1.0, (still ? 1280.0 : 480.0) / std::max(pw, ph));
+    for (int pass = 0; pass < 6; pass++) {
+        UINT w = std::max(1u, (UINT)(pw * scale)), h = std::max(1u, (UINT)(ph * scale));
+        ComPtr<IWICBitmapScaler> sc; VReader v; double at = 1;
+        if (still && (FAILED(f->CreateBitmapScaler(&sc)) || FAILED(sc->Initialize(cv.Get(), w, h, WICBitmapInterpolationModeFant)))) return 3;
+        if (!still && !v.Open(in, (int)w)) return 3;
+        HRESULT hr = WriteGif(f.Get(), out, sc.Get(), &v, frames, cs, limit, &at);
+        if (FAILED(hr)) { Log("gif: 0x%08lx", (unsigned long)hr); return 3; }
+        if (hr == S_OK && FileTime(out)) return 0;
+        scale *= std::clamp(std::sqrt(at) * 0.93, 0.3, 0.93);   // the size goes with the area
+    }
+    return 4;
 }
 
 // ============================================================ compositor (preview + export)

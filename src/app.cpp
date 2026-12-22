@@ -5,6 +5,7 @@
 //   TAO.exe --bench <sec> <out.json>   headless: record N seconds, write CPU/RAM/frame stats (bench/medal)
 //   TAO.exe --selftest <out.txt>       record, save a clip, read it back with Windows' demuxer, PASS/FAIL
 //   TAO.exe --shrink <in> <out> <bytes> the clip bot: a copy of a clip under Discord's upload limit
+//   TAO.exe --gif <in> <out> <bytes>    the clip bot: a picture or video as a GIF under that size
 //   TAO.exe --card <base>              the clip bot: one stats card (,val ,dl ,ow), asked in base.req, answered in base.json + base.png
 #include "app.h"
 #include "library.h"
@@ -655,6 +656,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     Log("TAO starting (%ls)", mode.empty() ? L"window" : mode.c_str());
     if (mode == L"--shrink" && argc > 4) {   // the clip bot: a copy of a clip under Discord's upload limit, then exit
         int rc = ShrinkClip(argv[2], argv[3], _wtof(argv[4]));
+        MFShutdown();
+        return rc;
+    }
+    if (mode == L"--gif" && argc > 4) {   // the clip bot: a picture or video as a GIF, then exit
+        int rc = MakeGif(argv[2], argv[3], _wtof(argv[4]));
         MFShutdown();
         return rc;
     }
