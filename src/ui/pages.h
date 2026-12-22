@@ -89,12 +89,7 @@ void PerfRelease();
 bool Alive(Ui& u);                          // animate ambient things: the window is in front and Motion is not Off
 int64_t PageEnteredMs();                     // when the current page came on screen (entrance animations)
 bool ExportRunning();
-void TitleText(Ui& u, Rect r, const std::wstring& text, Font f, Color c, uint64_t key, int64_t t0 = 0, float k = 1);   // a title in the ASCII theme's style (window.cpp); k < 1: still decoding
-// the ASCII themes' art (themeart.cpp)
-void RoseVine(Ui& u, const std::vector<float>& cx, float x0, float cap, float base, float gh, float grow, float bloom, uint32_t seed, float alpha, bool front);
-float RoseVineRight(float gh);
-void ThemeIcon(Ui& u, int theme, float x, float y, int which, wchar_t glyph, Color c, float t, bool on);
-void ThemeArtRelease();
+void TitleText(Ui& u, Rect r, const std::wstring& text, Font f, Color c, uint64_t key, float k = 1);   // a title in the ASCII theme's style (window.cpp); k < 1: still decoding
 void CopyText(HWND owner, const std::wstring& s);   // text on the clipboard (src/ui/colorpick.cpp)
 void SettingsOwnerPreview(bool on);           // test mode: show the owner-only settings rows
 void EditorSetTab(int tab);                   // test mode                           // stop querying GPU counters

@@ -51,8 +51,7 @@ theme (0 flowers, 1 koi, 2 eye). Each run is its own process, so the three theme
 Start-Process build\dev\tone-deaf.exe -ArgumentList '--uishots', "$PWD\build\dev\shots-koi", "`"$PWD\build\dev\testclips\Synthetic 2.mp4`"", '""', '1' -Wait
 ```
 
-`titles_96`, `titles_144` and `titles_192` show headings of every length at 100, 150 and 200 % scale; `title_grow_*` and
-`icons_over_time_*` show the roses growing and the sidebar's puddles and eyes moving.
+`titles_96`, `titles_144` and `titles_192` show headings of every length at 100, 150 and 200 % scale.
 
 How much memory the window takes (about 25 seconds, records nothing): add `mem` after the clip. It opens a window behind
 everything on the test display, as large as the real one, plays the startup animation, goes through the pages, plays the

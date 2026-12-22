@@ -133,7 +133,7 @@ public:
     void PushOffset(float dx, float dy);  // translates drawing and mouse (scroll areas)
     void PopOffset();
     ComPtr<ID2D1Bitmap1> LoadBitmap(const std::wstring& path, UINT max_w = 0);     // JPEG/PNG -> GPU bitmap
-    ComPtr<ID2D1Bitmap1> LoadBitmapRes(int res_id, UINT max_w = 0);                  // RCDATA PNG
+    ComPtr<ID2D1Bitmap1> LoadBitmapRes(int res_id);                                  // RCDATA PNG
     ComPtr<ID2D1Bitmap1> BitmapFromPixels(const void* bgra, UINT w, UINT h, UINT stride);
 
     // ---- interaction helpers ----

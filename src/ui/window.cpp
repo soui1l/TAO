@@ -41,8 +41,6 @@ bool g_active = true;               // this window's app is in front: animation 
 int64_t g_settle_ms = 0;            // just left: running transitions may finish until then, so nothing freezes halfway
 bool g_held = false;                // a slider or colour is being dragged: its value is saved once, when it's let go
 int64_t g_blink_ms = 0;             // the sidebar eye's last blink
-uint32_t g_frame = 0;               // frames drawn: a title that wasn't in the last one is new on screen
-bool g_still = false;               // test mode: titles as they are once their entrance is over
 std::function<void(Ui&)> g_test_page;   // test mode: drawn in place of the page
 const float kTopH = 48;
 
@@ -255,7 +253,6 @@ void DrawSidebar(Ui& u, App& a, float w) {
         Color ic = on ? (a.s.ui_theme < 3 ? u.th.accent : u.th.text) : Mix(u.th.faint, u.th.text, t * 0.8f);
         ID2D1Bitmap* img = a.s.ui_theme < 3 ? nullptr : n.p == page::kGames ? page::ExeIcon(u, game_path) : n.p == page::kClips && has_newest && !newest.shot ? page::Thumb(u, newest.path) : nullptr;
         if (img) u.Image({ix + 8 + nudge, y + 8, 28, 28}, img, on || hv ? 1.f : 0.6f, true, n.p == page::kClips ? 6 : 5);
-        else if (a.s.ui_theme < 3) page::ThemeIcon(u, a.s.ui_theme, ix + 22, y + 22, i, n.glyph, ic, t, on);
         else u.Icon({ix + nudge, y, 44, 44}, n.glyph, ic);
         if (label > 0) {
             wchar_t idx[8]; swprintf(idx, 8, L"%02d", i + 1);
@@ -484,7 +481,7 @@ void DrawSplash(Ui& u) {
     if (t > 0.4f) {
         float wk = std::clamp((t - 0.4f) / 0.9f, 0.f, 1.f), wy = bottom + 6;
         float ww = u.TextWidth(L"tone deaf", kDisplay);
-        page::TitleText(u, {W / 2 - ww / 2, wy, ww + 80, 76}, L"tone deaf", kDisplay, Alpha(u.th.text, 1 - out), Ui::Id(L"splash-word"), g_opened_ms + 400, wk);
+        page::TitleText(u, {W / 2 - ww / 2, wy, ww + 80, 76}, L"tone deaf", kDisplay, Alpha(u.th.text, 1 - out), Ui::Id(L"splash-word"), wk);
         u.Text({0, wy + 76, W, 18}, L"INSTANT REPLAY", kLabel, Alpha(u.th.sub, wk * (1 - out)), kCenter);
         u.Fill({W / 2 - 60, wy + 100, 120 * std::min(1.f, ms / (float)(kSplashMs - 450)), 1}, Alpha(u.th.accent, 0.8f * (1 - out)));   // loading hairline
     }
@@ -580,11 +577,10 @@ void Render() {
     th.motion = a.s.ui_motion;
     u.th = th;
     if (!u.BeginFrame()) return;
-    g_frame++;
     u.SetHeadFont(a.s.ui_font);
     if (g_shown_theme != a.s.ui_theme) {   // a new ASCII theme: its icons, and the splash plays again with its animation
         if (g_shown_theme >= 0) { g_opened_ms = NowMs(); FreeSplash(); }
-        g_shown_theme = a.s.ui_theme; g_logo.Reset(); page::ThemeArtRelease(); ApplyWindowIcon(g_shown_theme);
+        g_shown_theme = a.s.ui_theme; g_logo.Reset(); ApplyWindowIcon(g_shown_theme);
     }
     if (!g_pending && !g_held) g_draft = a.s;  // follow changes made elsewhere (tray, hotkeys, game detection)
     bool alive = page::Alive(u);
@@ -771,40 +767,22 @@ void Koi(Ui& u, float x, float y, float ang, float len, float alpha) {
 }
 }  // namespace
 
-// Flowers: a rose vine grows round the word as the title arrives and its roses close and open again on hover
-// (themeart.cpp). Koi: hovering the
-// words makes a koi leap out and splash back in, the letters rippling around it. Eye: the title blinks now and then
-// and glitches (also when hovered). Custom: plain text; Motion off: plain text, or the roses in full bloom.
+// Koi: hovering the words makes a koi leap out and splash back in, the letters rippling around it. Eye: the title
+// blinks now and then and glitches (also when hovered). Flowers, Custom and Motion off: plain text.
 // k 0..1: the text decodes out of random characters (1: as it is).
-void TitleText(Ui& u, Rect r, const std::wstring& title, Font f, Color c, uint64_t key, int64_t t0, float k) {
+void TitleText(Ui& u, Rect r, const std::wstring& title, Font f, Color c, uint64_t key, float k) {
     int theme = TheApp().s.ui_theme;
     std::wstring text = Ui::Scramble(title, k, (uint32_t)(key >> 7) % 97);
-    if (theme > 2 || (u.th.motion == 0 && theme) || text.empty()) { u.Text(r, text, f, c); return; }
-    struct St { int64_t hover0 = 0, jump0 = -100000, blink = 0, glitch = 0, born = 0; float jx = 0, dir = 1; bool hv = false; uint32_t frame = 0; };
+    if (theme == 0 || theme > 2 || u.th.motion == 0 || text.empty()) { u.Text(r, text, f, c); return; }
+    struct St { int64_t jump0 = -100000, blink = 0, glitch = 0; float jx = 0, dir = 1; bool hv = false; };
     static std::unordered_map<uint64_t, St> states;
     if (states.size() > 64) states.clear();
     St& st = states[key];
     int64_t now = NowMs();
-    if (!t0) { if (st.frame + 1 < g_frame) st.born = now; t0 = std::max(PageEnteredMs(), st.born); }   // a settings tab's title is new too
-    st.frame = g_frame;
     std::vector<float> cx = u.CharX(text, f);
     float tw = cx.back(), gh = u.TextHeight(L"Ag", f, 1000), yc = r.y + r.h / 2, a = c.a;
     bool hv = u.Hover({r.x, yc - gh / 2, tw, gh}), enter = hv && !st.hv;
     st.hv = hv;
-    if (theme == 0) {
-        if (enter) st.hover0 = now;
-        float age = (now - t0) / 1900.f, wave = (now - st.hover0) / 1300.f;   // growing; closing and opening again
-        if (u.th.motion == 0 || g_still || !g_active) age = wave = 1;   // in the background: finished, never stuck halfway
-        std::vector<float> at = u.CharX(title, f);   // the word as it will be, not the characters it decodes from
-        if (at.back() > r.w) for (float& x : at) x = std::min(x, r.w);
-        float size = u.Fmt(f)->GetFontSize(), base = yc + size * 0.35f, cap = yc - size * 0.35f, grow = std::clamp(age, 0.f, 1.f);
-        float bloom = wave < 1 ? 1 - 0.62f * std::sin(wave * 3.14159f) : 1;
-        page::RoseVine(u, at, r.x, cap, base, gh, grow, bloom, (uint32_t)(key >> 9), a, false);
-        u.Text(r, text, f, c);
-        page::RoseVine(u, at, r.x, cap, base, gh, grow, bloom, (uint32_t)(key >> 9), a, true);
-        if (age < 1 || wave < 1) u.RequestFrame(33);
-        return;
-    }
     if (theme == 1) {
         if (hv && now - st.jump0 > 1600) { st.jump0 = now; st.dir = -st.dir; st.jx = r.x + tw * (st.dir > 0 ? 0.25f : 0.75f); }
         float q = (now - st.jump0) / 650.f, Lw = std::min(70.f, tw * 0.5f), H = gh * 0.9f, land = st.jx + st.dir * Lw, s = q - 1;
@@ -863,11 +841,10 @@ void TitleText(Ui& u, Rect r, const std::wstring& title, Font f, Color c, uint64
 void Header(Ui& u, Rect r, const std::wstring& title, const std::wstring& sub) {
     float k = u.th.motion ? std::clamp((NowMs() - g_page_t0) / 450.f, 0.f, 1.f) : 1.f;
     if (k < 1) u.RequestFrame(33);
-    bool roses = TheApp().s.ui_theme == 0;
-    TitleText(u, {r.x, r.y - 6, r.w, 46}, title, kTitle, u.th.text, Ui::Id(title.c_str(), 31), 0, k);
+    TitleText(u, {r.x, r.y - 6, r.w, 46}, title, kTitle, u.th.text, Ui::Id(title.c_str(), 31), k);
     wchar_t idx[8]; swprintf(idx, 8, L"/%02d", (int)g_page + 1);
-    u.Text({r.x + u.TextWidth(title, kTitle) + (roses ? RoseVineRight(38) : 8), r.y - 1, 48, 16}, idx, kLabel, u.th.accent);
-    if (!roses) u.Fill({r.x, r.y + 40, 24 * Ease(k), 2}, u.th.accent);   // the vine runs there
+    u.Text({r.x + u.TextWidth(title, kTitle) + 8, r.y - 1, 48, 16}, idx, kLabel, u.th.accent);
+    u.Fill({r.x, r.y + 40, 24 * Ease(k), 2}, u.th.accent);
     if (!sub.empty()) u.Text({r.x, r.y + 44, r.w, 22}, sub, kBody, u.th.sub);
 }
 
@@ -980,7 +957,7 @@ ID2D1Bitmap* Thumb(Ui& u, const std::wstring& clip) {
 
 
 ID2D1Bitmap* CatPhoto(Ui& u, int res) { auto& b = g_cats[res == 6]; if (!b) b = u.LoadBitmapRes(res); return b.Get(); }
-void DropBitmaps() { ThemeArtRelease(); g_thumbs.clear(); g_thumb_miss.clear(); g_logo.Reset(); g_cats[0].Reset(); g_cats[1].Reset(); g_bgpic.Reset(); g_bgpic_path.clear(); g_quick = false; FreeSplash(); g_shown_theme = -1; }
+void DropBitmaps() { g_thumbs.clear(); g_thumb_miss.clear(); g_logo.Reset(); g_cats[0].Reset(); g_cats[1].Reset(); g_bgpic.Reset(); g_bgpic_path.clear(); g_quick = false; FreeSplash(); g_shown_theme = -1; }
 
 bool NeedsRestart(const Settings& o, const Settings& s) {
     return o.fps != s.fps || o.width != s.width || o.height != s.height || o.video_kbps != s.video_kbps || o.keyframe_sec != s.keyframe_sec ||
@@ -1152,7 +1129,6 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip, const st
     if (theme >= 0) TheApp().s.ui_theme = theme;   // in memory only
     g_draft = TheApp().s;
     Library::Get().Rescan();
-    g_still = true;
     auto shoot = [&](const std::wstring& name, int frames) {
         if (name.rfind(only, 0) != 0) return;
         for (int i = 0; i < frames; i++) {   // a few frames: thumbnails/waveforms/decoded video arrive, animations settle
@@ -1217,7 +1193,7 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip, const st
         SetWindowPos(g_wnd, nullptr, 0, 0, 1320, 860, SWP_NOMOVE | SWP_NOZORDER);
         TheApp().s.input = saved; page::SettingsTab(0);
     }
-    for (float dpi : {96.f, 144.f, 192.f}) {   // titles, short to long, at three display scales; then one growing
+    for (float dpi : {96.f, 144.f, 192.f}) {   // titles, short to long, at three display scales
         g_ui.test_dpi = dpi; g_ui.Resize();
         g_test_page = [](Ui& u) {
             float y = 70;
@@ -1230,11 +1206,10 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip, const st
         shoot(L"titles_" + std::to_wstring((int)dpi), 2);
         g_ui.test_dpi = 0; g_ui.Resize(); g_test_page = nullptr;
     }
-    g_still = false; g_page = page::kSettings; page::SettingsTab(5); g_page_t0 = 0;
-    for (int f = 1; f <= 5; f++) shoot(L"title_grow_" + std::to_wstring(f), 3);
+    g_page = page::kSettings; page::SettingsTab(5); g_page_t0 = 0;
     g_ui.mx = 45; for (int f = 0; f < 4; f++) { g_ui.my = 94.f + 50 * f; shoot(L"icon_hover_" + std::to_wstring(f), 4); }   // each sidebar icon pointed at
-    g_ui.mx = g_ui.my = -1; for (int f = 0; f < 14; f++) shoot(L"icons_over_time_" + std::to_wstring(f), 1);
-    g_still = true; page::SettingsTab(0);
+    g_ui.mx = g_ui.my = -1;
+    page::SettingsTab(0);
     g_page = page::kHome; g_opened_ms = NowMs() - 2900; shoot(L"splash", 2); g_opened_ms = 0;   // the startup screen, bouquet in bloom and the name decoded
     for (int t = 1; t <= 2 && theme < 0; t++) {   // the koi and eye themes: their splash and Home
         int was = TheApp().s.ui_theme; TheApp().s.ui_theme = t; g_shown_theme = t; g_logo.Reset(); FreeSplash();

@@ -366,7 +366,7 @@ void SettingsOwnerPreview(bool on) { g_owner_preview = on; }
 void SettingsPage(Ctx& pc) {
     Ui& u = pc.u; App& a = pc.a; Settings& d = pc.d;
     const float list_w = 212;
-    TitleText(u, {pc.r.x + (a.s.ui_theme == 0 ? 34 : 24), pc.r.y + 20, list_w - 24, 46}, L"Settings", kTitle, u.th.text, Ui::Id(L"settings-title"));
+    TitleText(u, {pc.r.x + 24, pc.r.y + 20, list_w - 24, 46}, L"Settings", kTitle, u.th.text, Ui::Id(L"settings-title"));
     float bar = -1;
     for (int i = 0; i < kTabCount; i++) {   // numbered tabs; an accent bar slides to the open one
         Rect r{pc.r.x + 14, pc.r.y + 84 + i * 40.f, list_w - 18, 36};

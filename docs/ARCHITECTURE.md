@@ -103,9 +103,6 @@ so it also builds with MSVC.
 - Not Electron (Medal's Electron UI alone was ~640 MB private memory in our measurement), and not Qt either: a small
   immediate-mode toolkit (`src/ui/ui.cpp`) drawn with Direct2D/DirectWrite on a flip-model swap chain, redrawn only when
   something changes. Per-monitor DPI, dark title bar, Windows' own icon font.
-- Theme art (`src/ui/themeart.cpp`): the roses round the headings are pictures of 3D roses (`assets/roses.png`, made by
-  `assets/make-roses.py` with Blender), drawn along a stem that goes behind and in front of the letters. The sidebar's
-  roses, puddles and eyes use the same file. They move only while the window is in front and Motion is on.
 - The window is its own process (`tone-deaf.exe --ui`, same exe), started when you open it and gone when you close it, so
   while you play tone deaf is only the recorder in the tray and everything the window used (GPU devices, video decoders,
   thumbnails, driver caches) goes back to Windows. `src/link.cpp`: the recorder publishes its state (recording, FPS,

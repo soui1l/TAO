@@ -68,9 +68,8 @@ void Home(Ctx& c) {
     std::wstring head = a.replay_paused ? L"Paused." : rec ? (a.rec.Paused() ? L"On hold." : L"Rolling " + FormatDuration(a.rec.Seconds())) : live ? L"Listening." : L"Asleep.";
     float k = u.th.motion ? std::clamp((NowMs() - PageEnteredMs()) / 650.f, 0.f, 1.f) : 1.f;
     if (k < 1) u.RequestFrame(33);
-    float ry = a.s.ui_theme == 0 ? 9 : 0;   // the vine needs room above and below the word
-    TitleText(u, {tx - 3, ty + 20 + ry, lw, 78}, head, kDisplay, u.th.text, Ui::Id(L"home-head"), 0, k);
-    u.Text({tx, ty + 100 + ry * 1.4f, lw - 24, 44}, sub, kBody, u.th.sub, kLeft, false, true);
+    TitleText(u, {tx - 3, ty + 20, lw, 78}, head, kDisplay, u.th.text, Ui::Id(L"home-head"), k);
+    u.Text({tx, ty + 100, lw - 24, 44}, sub, kBody, u.th.sub, kLeft, false, true);
     float by = y + hh - 46 - (banner ? 18 : 0), bx = tx;
     if (!rec) {
         if (u.Button(Ui::Id(L"home-rec"), {bx, by, 172, 38}, L"Start recording", icon::Record, true)) a.StartRecording();

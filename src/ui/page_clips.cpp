@@ -171,7 +171,7 @@ void Clips(Ctx& c) {
     if (g_view_ver != Library::Get().version || key != g_view_key) { Rebuild(games, folders); g_view_ver = Library::Get().version; g_view_key = key; }
 
     Header(u, {x, y, 300, 40}, L"Clips", L"");
-    u.Text({x + 100 + (TheApp().s.ui_theme == 0 ? RoseVineRight(38) - 8 : 0), y + 6, 400, 30}, std::to_wstring(g_view.size()) + (g_view.size() == 1 ? L" item · " : L" items · ") + FormatBytes(Library::Get().TotalBytes()), kBody, u.th.sub);
+    u.Text({x + 100, y + 6, 400, 30}, std::to_wstring(g_view.size()) + (g_view.size() == 1 ? L" item · " : L" items · ") + FormatBytes(Library::Get().TotalBytes()), kBody, u.th.sub);
     if (u.Button(Ui::Id(L"c-import"), {x + w - 130, y, 130, 36}, L"Import...", icon::Add)) {
         auto f = PickFiles(nullptr, true, L"Videos and pictures", L"*.mp4;*.mov;*.m4v;*.png;*.jpg;*.jpeg");
         int n = Library::Get().Import(f);
