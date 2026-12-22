@@ -363,7 +363,6 @@ int SelfTest(App& a, const std::wstring& out) {
             DeleteFileW((base + L".req").c_str()); DeleteFileW((base + L".json").c_str());
             check(crc == 0 && strstr(ans, "Type a Steam name"), "clip bot: the card helper process answers", crc);
         }
-        check(BotLinkCodeOk(BotNewLinkCode()) && BotNewLinkCode() != BotNewLinkCode() && !BotLinkCodeOk(L"td12"), "clip bot: link codes for friends' tone deaf (/link)", 0);
         std::vector<std::wstring> names = {L"nagi1", L"nagi", L"Roblox Game Client 2", L"3v1", L"bangbangchiken"};
         auto pick = [&](const std::wstring& q) { std::wstring top; int ts = 0; for (auto& n : names) { int s = BotScore(n, q); if (s > ts) { ts = s; top = n; } } return top; };
         check(pick(L"nagi") == L"nagi" && pick(L"game client") == L"Roblox Game Client 2" && pick(L"RGC2") == L"Roblox Game Client 2" &&
@@ -371,12 +370,6 @@ int SelfTest(App& a, const std::wstring& out) {
         std::string ix = R"({"id":"1","type":2,"token":"t","member":{"user":{"id":"4242","username":"x"}},"data":{"name":"p","options":[{"type":3,"name":"clip","value":"caf\u00e9 \"clutch\""}]}})";
         std::wstring who; BotCmd ic;
         check(BotReadInteraction(ix, &who, &ic) && who == L"4242" && ic.name == L"p" && ic.arg == L"caf\u00e9 \"clutch\"", "clip bot: reads a / command from Discord (user, command, clip name)", 0);
-        auto slash = [&](const char* cmd, const std::string& v) { return BotReadInteraction(std::string("{\"type\":2,\"user\":{\"id\":\"7\"},\"data\":{\"name\":\"") + cmd + "\",\"options\":[{\"type\":3,\"name\":\"clip\",\"value\":\"" + v + "\"}]}}", &who, &ic) && who == L"7"; };
-        std::string code = "td0123456789abcdef0123456789abcdef";
-        bool l1 = slash("link", "clutch play") && ic.name == L"p" && ic.arg == L"clutch play" && slash("link", "td") && ic.name == L"p" && slash("p", code) && ic.name == L"p";
-        bool l2 = slash("link", code) && ic.name == L"link" && BotLinkCodeOk(ic.arg);
-        bool l3 = slash("link", code.substr(0, 20)) && ic.name == L"link" && !BotLinkCodeOk(ic.arg) && slash("link", "my code: TD0123456789ABCDEF") && ic.name == L"link";   // a broken code stays private
-        check(l1 && l2 && l3, "clip bot: /link takes a clip name (same as /p) or a link code, and never posts a broken code as a name", 0);
         std::string card = BotClipCard(L"hell *1* \"x\"", L"VALORANT", 15.4, 1080, 60, 134107738000000000LL), odd = BotClipCard(L"\u5263", L"", 0, 0, 0, 0);
         check(card == "32768|### hell \\*1\\* \"x\"|attachment://hell_1_x.mp4|-# VALORANT \xC2\xB7 0:15 \xC2\xB7 1080p60 \xC2\xB7 <t:1766300200:R>" && odd == "32768|### \xE5\x89\xA3|attachment://clip.mp4",
               "clip bot: a clip becomes one post with its name, video and details", 0);

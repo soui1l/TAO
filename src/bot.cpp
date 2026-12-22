@@ -1,7 +1,7 @@
 // Clip bot (Settings > Discord): the user's own Discord bot, run by the recorder while it's on. ",p clutch" in a server
 // (or a DM with the bot), or "/p clutch" anywhere the app is added (servers, DMs, group chats), posts that clip.
 // It posts the clips on this PC, so only the people whose PC this is can use it: the Discord accounts signed in to the
-// Discord app here, and the bot's owner. Anyone else is told to get tao for their own clips.
+// Discord app here, and the bot's owner. The stats, Roblox and music commands are for everyone.
 // Gateway (WebSocket) and REST over WinHTTP, both built into Windows. Clips over Discord's upload limit are shrunk by a
 // short-lived "tone-deaf.exe --shrink" process, so the recorder never loads video decoders; the stats cards (,val ,dl ,ow) are
 // looked up and drawn by "--card" the same way, so their downloads and drawing never stay in the recorder's memory.
@@ -14,7 +14,6 @@
 #include <dwrite.h>
 #include <wincodec.h>
 #include <shlwapi.h>
-#include <bcrypt.h>
 #include <ctime>
 #include <algorithm>
 #include <cstring>
@@ -233,7 +232,7 @@ std::string Unprotect(const std::wstring& blob) {
 
 // ---------------------------------------------------------------- one run of the bot (a new one when the token changes)
 constexpr const char* kBoundary = "taoClipBot9f3a7c2e";
-const wchar_t* kNames[] = {L"p", L"list", L"game", L"val", L"dl", L"ow", L"roblox", L"music", L"cmds"};
+const wchar_t* kNames[] = {L"cmds", L"p", L"list", L"game", L"val", L"dl", L"ow", L"roblox", L"music"};
 
 struct Bot {
     std::string token, app, me, owner;
@@ -273,7 +272,7 @@ struct Bot {
             HANDLE f = file.empty() ? INVALID_HANDLE_VALUE : CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
             if (r && (file.empty() || f != INVALID_HANDLE_VALUE)) {
                 WinHttpSetTimeouts(r, 15000, 15000, 120000, 120000);
-                std::wstring hdr = W((token.empty() ? std::string() : "Authorization: Bot " + token + "\r\n") + "Content-Type: ") +   // no token: a friend's PC answering through a webhook
+                std::wstring hdr = W("Authorization: Bot " + token + "\r\nContent-Type: ") +
                                    (file.empty() ? L"application/json" : W(std::string("multipart/form-data; boundary=") + kBoundary)) + L"\r\n";
                 uint64_t fsz = file.empty() ? 0 : FileSize(file);
                 DWORD total = (DWORD)(body.size() + fsz + tail.size()), n = 0;
@@ -993,21 +992,28 @@ Reply Overwatch(Bot& b, const std::wstring& arg, bool slash, const std::wstring&
         bool number = digits(who);   // never a BattleTag: those start with a letter
         if (number || who.rfind(L"id/", 0) == 0) {   // a Steam ID or link: Steam's own page tells the name
             b.Web("https://steamcommunity.com/" + (number ? "profiles/" + std::to_string(_wcstoui64(who.c_str(), nullptr, 10) + 76561197960265728ull) : "id/" + Url(who.substr(3))) + "?xml=1", &out);
-            const std::string open = "<steamID><![CDATA[";
-            size_t p = out.find(open), e = p == std::string::npos ? p : out.find("]]>", p);
+            const std::string mark = "<steamID><![CDATA[";
+            size_t p = out.find(mark), e = p == std::string::npos ? p : out.find("]]>", p);
             if (e == std::string::npos) return Say(L"Couldn't find that Steam profile. A BattleTag always works: `Name#1234`");
-            who = Trim(W(out.substr(p + open.size(), e - p - open.size())));
+            who = Trim(W(out.substr(p + mark.size(), e - p - mark.size())));
         }
         if ((code = b.Web(kOw + "/players?limit=1&name=" + Url(who), &out)) != 200) return failed(code);
         J found = ParseJson(out);
         int n = (int)found["total"].n;
         if (n != 1 || found["results"].a.empty())
-            return Say((n ? N(n) + L" Overwatch players are called **" + Md(who) + L"**." : L"No public Overwatch profile is called **" + Md(who) + L"** (capital letters count).") +
+            return Say((n ? N(n) + L" Overwatch players are called **" + Md(who) + L"**." : L"No public Overwatch profile is called **" + Md(who) + L"** (capital letters count, and private ones can't be found by name).") +
                        L" Overwatch doesn't show which Steam account a player uses, so type the BattleTag: `Name#1234`");
         id = found["results"].a[0]["blizzard_id"].s;
     }
     code = b.Web(kOw + "/players/" + id + "/summary", &out);
-    if (code == 404 || code == 422) return Say(L"No Overwatch player called **" + Md(who + tag) + L"**. Capital letters count, so type the BattleTag exactly as Battle.net shows it.");
+    const std::wstring open = L"Blizzard only shares ranks and stats from public profiles. If it's yours: in Overwatch, set Options > Social > Career Profile Visibility to Public.";
+    if (code == 404 || code == 422) {   // private. Blizzard answers the same for a BattleTag nobody has
+        J err = ParseJson(out);
+        double next = (err["error"].t == J::Obj ? err["error"] : err)["next_check_at"].n;   // OverFast keeps a "not found" until then
+        Reply r = Say(L"**Private profile**\n" + open + L"\n\nAlready public? Check the BattleTag (capital letters count)." + (next > 0 ? L" Just changed it? It's looked up again <t:" + N(next) + L":R>." : L""));
+        r.e.title = Md(who + tag);
+        return r;
+    }
     if (code != 200) return failed(code);
     J sum = ParseJson(out), st;
     if ((code = b.Web(kOw + "/players/" + id + "/stats/summary" + (view == L"comp" ? "?gamemode=competitive" : ""), &out)) != 200) return failed(code);
@@ -1028,10 +1034,9 @@ Reply Overwatch(Bot& b, const std::wstring& arg, bool slash, const std::wstring&
     r.e.url = L"https://overwatch.blizzard.com/en-us/career/" + W(id) + L"/";
     r.e.thumb = W(sum["avatar"].s);
     if (tag.empty()) r.e.footer = L"Found by name. Not the right player? Use the BattleTag.";
-    std::wstring rank = best.empty() ? L"Unranked" : best + (ranks["season"].n > 0 ? L" \u00b7 Season " + N(ranks["season"].n) : L"");
+    std::wstring rank = best.empty() ? L"Unranked" : best;
     if (g["games_played"].n < 1) {
-        r.e.desc = L"Rank **" + rank + L"**\n" + (view == L"comp" ? L"No competitive matches to show. If there should be some, the profile is private:" : L"This profile is private, or has no matches yet. To show it:") +
-                   L" in Overwatch, set Options > Social > Career Profile Visibility to Public.";
+        r.e.desc = view == L"comp" ? L"Rank **" + rank + L"**\nNo competitive matches to show." : L"**Private profile, or no matches yet**\n" + open;
         return r;
     }
     J heroes = ParseJson(Cached(b, kOw + "/heroes"));
@@ -1131,45 +1136,21 @@ Reply Music(Bot& b, const std::wstring& arg) {   // a song (Deezer's public API,
     return r;
 }
 
-// ---------------------------------------------------------------- friends' clips: /link (see Relay and Listen below)
-// A friend's tone deaf shows a link code ("td" + 32 hex). /link tells the bot, which keeps "discord id code" lines in
-// cache\bot-links.txt; the code is also the ntfy.sh topic that friend's tone deaf listens on.
-std::wstring LinksFile() { return ExeDir() + L"\\cache\\bot-links.txt"; }
-std::string LinkOf(const std::string& user) {
-    std::string code;
-    if (FILE* f = _wfopen(LinksFile().c_str(), L"r")) {
-        char line[160], id[64], c[64];
-        while (fgets(line, sizeof line, f)) if (sscanf(line, "%63s %63s", id, c) == 2 && user == id) code = c;   // the newest wins
-        fclose(f);
-    }
-    return BotLinkCodeOk(W(code)) ? code : "";
-}
-void LinkSave(const std::string& user, const std::string& code) {
-    CreateDirectoryW((ExeDir() + L"\\cache").c_str(), nullptr);
-    if (FILE* f = _wfopen(LinksFile().c_str(), L"a")) { fprintf(f, "%s %s\n", user.c_str(), code.c_str()); fclose(f); }
-}
-
 // ---------------------------------------------------------------- commands
 Reply Do(Bot& b, const std::string& user, const BotCmd& c, bool slash) {
     std::wstring pre = slash ? L"/" : L",";
     if (c.name == L"val" || c.name == L"dl" || c.name == L"ow") return Card(c, slash);
     if (c.name == L"roblox") return Roblox(b, c.arg);
     if (c.name == L"music") return Music(b, c.arg);
-    if (c.name == L"link") {
-        if (!BotLinkCodeOk(c.arg)) return Say(L"That link code isn't complete. In tone deaf: Settings > Discord, turn on \"Post my clips with the tone deaf bot\" and copy the code it shows.");
-        LinkSave(user, U8(c.arg));
-        return Say(L"Linked. From now on `/link` and a clip name posts that clip from your tone deaf. `/list` and `/game` work too. Keep it running.");
-    }
     if (c.name == L"cmds") {
-        Reply r = Say(L"**Clips**\n`" + pre + L"p name` post a clip (no name: your newest)\n`" + pre + L"list words` find clips, then `" + pre + L"p 2`\n`" + pre +
+        Reply r = Say(L"**Useful**\n`" + pre + L"cmds` this list\n`" + pre + L"p name` post a clip (no name: your newest)\n`" + pre + L"list words` find clips, then `" + pre + L"p 2`\n`" + pre +
                       L"game name` your newest clip from a game\n\n**Games**\n`" + pre + (slash ? L"val history" : L"val") + L" name#tag` last 10 Valorant matches\n`" +
                       pre + L"val profile name#tag` rank, win rate, KDA\n`" + pre + L"val match name#tag` scoreboard of the last match\n`" + pre +
                       (slash ? L"dl history" : L"dl") + L" name` last 10 Deadlock matches (Steam name, ID or profile link)\n`" + pre +
                       L"dl profile name` rank, win rate, heroes\n`" + pre + L"dl match name` both teams of the last match\n`" + pre +
                       (slash ? L"ow profile" : L"ow") + L" name#1234` Overwatch ranks, win rate, KDA (BattleTag, Steam name or Steam profile link)\n`" + pre +
                       L"ow comp name#1234` the same, competitive only\n`" + pre + L"ow heroes name#1234` most played heroes\n`" + pre +
-                      L"roblox name` avatar and profile link\n\n**Music**\n`" + pre + L"music song` a song with a preview to play (no name: a random one)\n\n" +
-                      L"**Your own clips**\n`/link clip name` post a clip from your own tone deaf. The first time, `/link` the code from its Settings > Discord");
+                      L"roblox name` avatar and profile link\n\n**Other**\n`" + pre + L"music song` a song with a preview to play (no name: a random one)");
         r.e.title = L"tone deaf bot";
         return r;
     }
@@ -1231,16 +1212,6 @@ Reply Do(Bot& b, const std::string& user, const BotCmd& c, bool slash) {
     return Say(L"Unknown command. Try `" + pre + L"cmds`");
 }
 
-// A link code, or what's left of one (cut short, in quotes): never taken for a clip name, which would put the secret in the chat.
-bool CodeLike(const std::wstring& arg) {
-    std::wstring s = Low(arg);
-    for (size_t at = 0; (at = s.find(L"td", at)) != std::wstring::npos; at++) {
-        size_t n = 0; while (at + 2 + n < s.size() && iswxdigit(s[at + 2 + n])) n++;
-        if (n >= 10) return true;
-    }
-    return false;
-}
-
 bool ReadInteraction(const J& d, std::string* user, BotCmd* c) {
     *user = d["member"]["user"]["id"].s;
     if (user->empty()) *user = d["user"]["id"].s;
@@ -1251,7 +1222,6 @@ bool ReadInteraction(const J& d, std::string* user, BotCmd* c) {
         else c->arg = Trim(W(o["value"].s));
     }
     if (!view.empty() && view != L"history") c->arg = view + L" " + c->arg;
-    if (c->name == L"link" && !CodeLike(c->arg)) c->name = L"p";   // "/link clutch": the same as "/p clutch", with the same rules about whose clips
     return !user->empty() && !c->name.empty();
 }
 
@@ -1277,86 +1247,17 @@ std::string Choices(const J& d) {   // autocomplete: clips (or games) as the use
 bool Slow(const BotCmd& c) { return c.name == L"val" || c.name == L"dl" || c.name == L"ow" || c.name == L"roblox" || c.name == L"music"; }   // asks other sites: can take a few seconds
 bool OwnerOnly(const BotCmd& c) { return c.name == L"p" || c.name == L"list" || c.name == L"game"; }      // posts this PC's clips: the owner only
 
-// A friend's /p, passed to their tone deaf through ntfy.sh (not stored there: "Cache: no"). Their PC answers the
-// interaction itself with the interaction's own token (no bot token needed). No answer in 20 s: say so.
-void Relay(std::shared_ptr<Bot> b, const std::string& code, const std::string& user, const BotCmd& c, const std::string& token) {
-    std::string edit = "/webhooks/" + b->app + "/" + token + "/messages/@original", out;
-    std::string ask = "{\"app\":\"" + b->app + "\",\"token\":" + Js(token) + ",\"user\":\"" + user + "\",\"cmd\":" + Jw(c.name) + ",\"arg\":" + Jw(c.arg) + "}";
-    if (b->Web("https://ntfy.sh/" + code, &out, "Cache: no\r\nFirebase: no\r\n", ask) == 200) {
-        b->Wait(20000);
-        if (b->stop) return;
-        if (b->Rest("GET", edit, "", &out) == 200) { J m = ParseJson(out); if (!m["embeds"].a.empty() || !m["attachments"].a.empty() || !m["components"].a.empty()) return; }
-    }
-    b->Rest("PATCH", edit, Oops(L"Couldn't reach your tone deaf. Make sure it's running with \"Post my clips with the tone deaf bot\" on (Settings > Discord)."));
-}
-
-// The friend's side: the bot passed on a /p from this PC's person. Answer it from the clips here.
-void OnRelay(std::shared_ptr<Bot> b, J ask) {
-    BotCmd c{W(ask["cmd"].s), W(ask["arg"].s)};
-    Log("bot: /%ls from the tone deaf bot", c.name.c_str());
-    if (!OwnerOnly(c) || ask["app"].s.empty() || ask["token"].s.empty()) return;
-    std::string edit = "/webhooks/" + ask["app"].s + "/" + ask["token"].s + "/messages/@original";
-    Reply r = Do(*b, ask["user"].s, c, true);
-    std::string msg = Msg(r.e);
-    if (r.clip.path.empty()) { b->Rest("PATCH", edit, msg + "}"); return; }
-    Embed wait = r.e; wait.footer = L"Uploading...";   // shows at once: the bot is waiting to hear from this PC
-    b->Rest("PATCH", edit, Msg(wait) + "}");
-    std::wstring err;
-    if (!b->Upload("PATCH", edit, msg, r.clip, &err, ClipCard(r.clip) + ",\"embeds\":[]")) b->Rest("PATCH", edit, Oops(L"Couldn't post " + Md(r.clip.name) + L": " + err));   // embeds: the "Uploading..." card has to go
-}
-
-// The friend's side: one long request to ntfy.sh that hears the bot's messages as they come (a line of JSON each,
-// keepalives every 45 s). Reconnects with a growing pause. b->ws holds the open request, so Stop() can cut it.
-void Listen(std::shared_ptr<Bot> b, std::string code) {
-    b->ses = WinHttpOpen(L"tone deaf", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    for (int backoff = 2; !b->stop;) {
-        HINTERNET c = WinHttpConnect(b->ses, L"ntfy.sh", INTERNET_DEFAULT_HTTPS_PORT, 0);
-        HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", W("/" + code + "/json").c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
-        { std::lock_guard<std::mutex> l(b->m); if (b->stop && r) { WinHttpCloseHandle(r); r = nullptr; } b->ws = r; }
-        DWORD st = 0, sl = sizeof st;
-        bool up = r && WinHttpSetTimeouts(r, 10000, 10000, 10000, 100000) && WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0, nullptr, 0, 0, 0) &&
-                  WinHttpReceiveResponse(r, nullptr) && WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &st, &sl, WINHTTP_NO_HEADER_INDEX) && st == 200;
-        if (up) { Log("bot: waiting for /p from the tone deaf bot"); backoff = 2; }
-        std::string buf;
-        for (DWORD n = 0; up && !b->stop && WinHttpQueryDataAvailable(r, &n) && n;) {
-            size_t at = buf.size(); DWORD got = 0;
-            buf.resize(at + n);
-            if (!WinHttpReadData(r, buf.data() + at, n, &got)) break;
-            buf.resize(at + got);
-            for (size_t nl; (nl = buf.find('\n')) != std::string::npos; buf.erase(0, nl + 1)) {
-                J e = ParseJson(buf.substr(0, nl));
-                if (e["event"].s == "message") std::thread(OnRelay, b, ParseJson(e["message"].s)).detach();
-            }
-            if (buf.size() > 65536) buf.clear();
-        }
-        { std::lock_guard<std::mutex> l(b->m); if (b->ws) { WinHttpCloseHandle(b->ws); b->ws = nullptr; } }
-        if (c) WinHttpCloseHandle(c);
-        if (b->stop) break;
-        b->Wait(backoff * 1000);
-        backoff = std::min(60, backoff * 2);
-    }
-    if (b->ses) WinHttpCloseHandle(b->ses);
-}
-
 void OnInteraction(std::shared_ptr<Bot> b, J d) {
     std::string cb = "/interactions/" + d["id"].s + "/" + d["token"].s + "/callback", user;
     BotCmd c;
     if (!ReadInteraction(d, &user, &c)) return;
     int type = (int)d["type"].n;
-    // /val, /dl, /ow, /roblox, /music, /cmds and linking: anyone. Suggestions are this PC's clip names, so never for others.
+    // /val, /dl, /ow, /roblox, /music and /cmds: anyone. Suggestions are this PC's clip names, so never for others.
     bool ok = (type != 4 && !OwnerOnly(c)) || b->Allowed(user), slow = Slow(c);
     if (type == 4) { b->Rest("POST", cb, "{\"type\":8,\"data\":{\"choices\":" + (ok ? Choices(d) : std::string("[]")) + "}}"); return; }
     if (type != 2) return;
-    if (!ok) {   // someone else's /p: their own tone deaf posts it, if they've linked it
-        std::string code = LinkOf(user);
-        if (code.empty()) {
-            b->Rest("POST", cb, "{\"type\":4,\"data\":" + Msg(Say(L"Your clips are on your PC, so link it first (once): install tone deaf, turn on \"Post my clips with the tone deaf bot\" "
-                L"(Settings > Discord) and type `/link` with the code it shows. After that, `/link` and a clip name posts that clip. "
-                L"/val, /dl, /ow, /roblox and /music work for everyone.").e) + ",\"flags\":64}}");
-            return;
-        }
-        b->Rest("POST", cb, "{\"type\":5}");
-        Relay(b, code, user, c, d["token"].s);
+    if (!ok) {   // someone else's /p: only they see this
+        b->Rest("POST", cb, "{\"type\":4,\"data\":" + Msg(Say(L"/p, /list and /game post the clips on the bot owner's PC, so only they can use them. /val, /dl, /ow, /roblox and /music work for everyone.").e) + ",\"flags\":64}}");
         return;
     }
     if (slow) b->Rest("POST", cb, "{\"type\":5}");   // Discord wants an answer within 3 s: "thinking...", then the card
@@ -1394,16 +1295,15 @@ std::string Commands() {   // the / commands: in servers, the bot's DMs and grou
     };
     const char *steam = "Steam name, Steam ID or profile link", *btag = "BattleTag like Name#1234, Steam name or Steam profile link";
     auto cmd = [](const char* n, const char* d, const std::string& o) { return std::string("{\"type\":1,\"name\":\"") + n + "\",\"description\":\"" + d + "\",\"integration_types\":[0,1],\"contexts\":[0,1,2],\"options\":[" + o + "]}"; };
-    return "[" + cmd("p", "Post one of my clips", opt("clip", "Clip name, or a number from /list", false)) + "," +
+    return "[" + cmd("cmds", "What the bot can do", "") + "," +
+           cmd("p", "Post one of my clips", opt("clip", "Clip name, or a number from /list", false)) + "," +
            cmd("list", "Find my clips", opt("words", "Words in the clip name", false, false)) + "," +
            cmd("game", "Post my newest clip from a game", opt("game", "Game", true)) + "," +
            cmd("val", "Valorant stats", sub("history", "Last 10 matches") + "," + sub("profile", "Rank, win rate, KDA and more") + "," + sub("match", "Scoreboard of the last match")) + "," +
            cmd("dl", "Deadlock stats", sub("history", "Last 10 matches", steam) + "," + sub("profile", "Rank, win rate, heroes and more", steam) + "," + sub("match", "Both teams of the last match", steam)) + "," +
            cmd("ow", "Overwatch stats", sub("profile", "Ranks, win rate, KDA and more", btag) + "," + sub("comp", "The same, competitive only", btag) + "," + sub("heroes", "The 10 most played heroes", btag)) + "," +
            cmd("roblox", "A Roblox avatar and profile link", opt("username", "Roblox username", true, false)) + "," +
-           cmd("music", "Find a song with a preview (none: a random one)", opt("song", "Song name", false, false)) + "," +
-           cmd("link", "Post one of your own clips by name", opt("clip", "Clip name (the first time: the code in tone deaf, Settings > Discord)", true)) + "," +
-           cmd("cmds", "What the bot can do", "") + "]";
+           cmd("music", "Find a song with a preview (none: a random one)", opt("song", "Song name", false, false)) + "]";
 }
 
 void OnReady(std::shared_ptr<Bot> b) {   // who owns the bot (always allowed), and the / commands
@@ -1513,7 +1413,6 @@ void Run(std::shared_ptr<Bot> b) {
 
 struct Ctl { std::mutex m; std::shared_ptr<Bot> run; bool on = false; std::wstring blob; };
 Ctl& C() { static Ctl* c = new Ctl; return *c; }   // never destroyed: bot threads are detached
-Ctl& R() { static Ctl* c = new Ctl; return *c; }   // the friend side (Listen)
 }  // namespace
 
 // ---------------------------------------------------------------- public
@@ -1531,28 +1430,6 @@ void BotUpdate(bool on, const std::wstring& blob, const std::wstring& val_blob) 
     b->token = token;
     c.run = b;
     std::thread(Run, b).detach();
-}
-
-void RelayUpdate(bool on, const std::wstring& code) {   // the friend side: listen while it's on, with this code
-    Ctl& c = R();
-    std::lock_guard<std::mutex> l(c.m);
-    on = on && BotLinkCodeOk(code);
-    if (on == c.on && code == c.blob) return;
-    c.on = on; c.blob = code;
-    if (c.run) { c.run->Stop(); c.run.reset(); }
-    if (!on) return;
-    c.run = std::make_shared<Bot>();   // no token: it only answers through webhooks
-    std::thread(Listen, c.run, U8(code)).detach();
-}
-std::wstring BotNewLinkCode() {
-    unsigned char r[16];
-    if (BCryptGenRandom(nullptr, r, sizeof r, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return L"";
-    std::wstring s = L"td";
-    for (unsigned char x : r) { wchar_t h[3]; swprintf(h, 3, L"%02x", x); s += h; }
-    return s;
-}
-bool BotLinkCodeOk(const std::wstring& code) {
-    return code.size() == 34 && code.rfind(L"td", 0) == 0 && std::all_of(code.begin() + 2, code.end(), [](wchar_t ch) { return iswxdigit(ch) && !iswupper(ch); });
 }
 
 std::wstring BotStatus() { std::lock_guard<std::mutex> l(g_sm); return g_status; }

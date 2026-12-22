@@ -557,8 +557,7 @@ void SettingsPage(Ctx& pc) {
     }
 
     if (Show(6)) {
-        y = Top(L"Privacy", a.s.bot_token.empty() && a.s.relay ? L"tone deaf has no account or telemetry. \"Post my clips with the tone deaf bot\" is on (Settings > Discord): while tone deaf runs it keeps a connection to ntfy.sh to hear your /link, and uploads the clip you ask for to Discord."
-                              : a.s.bot_token.empty() ? L"tone deaf never uploads anything and has no account or telemetry. Everything stays on this PC. (Your Discord status is set through the Discord app: Settings > Discord.)"
+        y = Top(L"Privacy", a.s.bot_token.empty() ? L"tone deaf never uploads anything and has no account or telemetry. Everything stays on this PC. (Your Discord status is set through the Discord app: Settings > Discord.)"
                               : L"tone deaf has no account or telemetry and uploads nothing by itself. The only exception is the clip bot (Settings > Discord): while it's on, it posts the clips you ask for to Discord. Your Discord status goes through the Discord app on this PC.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             Rect r = Row(u, x, ry, w, L"Pause when I'm away", L"Stop recording after this long without keyboard/mouse input (not while a game runs).", 200);
@@ -738,17 +737,6 @@ void SettingsPage(Ctx& pc) {
             }
             }
         });
-        if (!bot) y = Section(u, x, y + 14, w, L"Post clips in Discord", L"Use the tone deaf bot: /link clip name posts one of the clips on this PC, only when you ask. Also /list and /game.");
-        if (!bot) y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
-            Rect r = Row(u, x, ry, w, L"Post my clips with the tone deaf bot", d.relay ? L"On: while tone deaf runs, it waits for your /link (through ntfy.sh) and uploads the clip you ask for to Discord."
-                                                                                      : L"Off. Turn it on, then type /link in Discord with the code that appears below.", 60);
-            if (!dry) { bool v = d.relay; if (u.Toggle(Ui::Id(L"relay-on"), r, &v)) { d.relay = v; if (v && !BotLinkCodeOk(d.relay_code)) d.relay_code = BotNewLinkCode(); Commit(c); } }
-            if (!d.relay) return;
-            Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Link code", L"In Discord, type /link and paste it. You only do that once: after that, /link and a clip name posts the clip. Keep the code to yourself. New code: link again.\n" + d.relay_code, 250);
-            if (!dry && u.Button(Ui::Id(L"relay-copy"), {r.x, r.y, 132, r.h}, L"Copy code")) { CopyText(u.Hwnd(), d.relay_code); u.Toast(L"Link code copied: paste it in /link"); }
-            if (!dry && u.Button(Ui::Id(L"relay-new"), {r.x + 140, r.y, 110, r.h}, L"New code")) { d.relay_code = BotNewLinkCode(); Commit(c); }
-        });
         if (bot) y = Section(u, x, y + 14, w, L"Clip bot", L"Post your clips in Discord: ,p clip name in a server, or /p clip name in any chat. It's your own bot, run by tone deaf on this PC.");
         if (bot) y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             std::wstring st = a.remote ? a.bot_status : BotStatus();
@@ -791,7 +779,11 @@ void SettingsPage(Ctx& pc) {
             r = Row(u, x, ry, w, L"Developer Portal", L"Turn on Message Content (Bot page) and User Install (Installation page). Turn off Public Bot so only you can add it to servers.", 134);
             if (!dry && u.Button(Ui::Id(L"bot-portal"), r, L"Open portal")) OpenWithShell(L"https://discord.com/developers/applications/" + AppId() + L"/bot");
             Divider(u, x, ry, w);
-            Row(u, x, ry, w, L"Commands", L",p name  post a clip (no name: your newest)    ,list words  find clips, then ,p 2    ,game name    ,cmds\n,val name#tag  last 10 matches    ,val profile name#tag  rank, win rate, KDA    ,val match name#tag  last match scoreboard\n,dl name  last 10 Deadlock matches    ,dl profile name  rank, win rate, heroes    ,dl match name  both teams (Steam name, ID or profile link)\n,ow name#1234  Overwatch ranks, win rate, KDA    ,ow comp name#1234  competitive only    ,ow heroes name#1234  most played (BattleTag or Steam name)\n,roblox name    ,music song (none: random)\nThe same with / in any chat, with clip names suggested as you type. Clips over Discord's limit are shrunk first.", 10);
+            Row(u, x, ry, w, L"Useful commands", L",cmds  every command    ,p name  post a clip (no name: your newest)    ,list words  find clips, then ,p 2    ,game name  your newest clip from a game", 10);
+            Divider(u, x, ry, w);
+            Row(u, x, ry, w, L"Game commands", L",val name#tag  last 10 matches    ,val profile name#tag  rank, win rate, KDA    ,val match name#tag  last match scoreboard\n,dl name  last 10 Deadlock matches    ,dl profile name  rank, win rate, heroes    ,dl match name  both teams (Steam name, ID or profile link)\n,ow name#1234  Overwatch ranks, win rate, KDA    ,ow comp name#1234  competitive only    ,ow heroes name#1234  most played (BattleTag or Steam name)\n,roblox name  avatar and profile link", 10);
+            Divider(u, x, ry, w);
+            Row(u, x, ry, w, L"Other commands", L",music song  a song with a preview (none: random)\nThey all work with / in any chat too, with clip names suggested as you type. Clips over Discord's limit are shrunk first.", 10);
         });
     }
 
