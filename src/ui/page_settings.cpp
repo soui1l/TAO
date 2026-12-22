@@ -557,7 +557,8 @@ void SettingsPage(Ctx& pc) {
     }
 
     if (Show(6)) {
-        y = Top(L"Privacy", a.s.bot_token.empty() ? L"tone deaf never uploads anything and has no account or telemetry. Everything stays on this PC. (Your Discord status is set through the Discord app: Settings > Discord.)"
+        y = Top(L"Privacy", a.s.bot_token.empty() && a.s.post_clips ? L"tone deaf has no account or telemetry and uploads nothing by itself. The only exception is /p in Discord: tone deaf waits for yours through ntfy.sh, and then posts the clip you asked for. You can turn that off in Settings > Discord. Your Discord status goes through the Discord app on this PC."
+                              : a.s.bot_token.empty() ? L"tone deaf never uploads anything and has no account or telemetry. Everything stays on this PC. (Your Discord status is set through the Discord app: Settings > Discord.)"
                               : L"tone deaf has no account or telemetry and uploads nothing by itself. The only exception is the clip bot (Settings > Discord): while it's on, it posts the clips you ask for to Discord. Your Discord status goes through the Discord app on this PC.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             Rect r = Row(u, x, ry, w, L"Pause when I'm away", L"Stop recording after this long without keyboard/mouse input (not while a game runs).", 200);
@@ -723,7 +724,7 @@ void SettingsPage(Ctx& pc) {
         // (a saved token or Valorant key, or clip_bot=1 in tone-deaf.ini). No way to open them from the window.
         bool bot = !d.bot_token.empty() || !d.val_key.empty() || d.bot || g_owner_preview;
         y = Top(L"Discord", bot ? L"Show tone deaf on your Discord profile, and post your clips in Discord with the clip bot."
-                                : L"Show tone deaf on your Discord profile, like a game. tone deaf only tells the Discord app on this PC.");
+                                : L"Show tone deaf on your Discord profile, and post your clips in Discord with /p.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             Rect r = Row(u, x, ry, w, L"Show tone deaf on my Discord profile", DiscordRunning() ? L"Discord is open: your friends see \"tone deaf\" with what it's doing." : L"Discord isn't open right now. tone deaf shows up as soon as it is.", 60);
             if (!dry) { bool v = d.discord_rpc; if (u.Toggle(Ui::Id(L"dc-on"), r, &v)) { d.discord_rpc = v; Commit(c); } }
@@ -736,6 +737,11 @@ void SettingsPage(Ctx& pc) {
                 Row(u, x, ry, w, L"That link won't show", L"Discord only accepts links that start with https://", 10);
             }
             }
+        });
+        if (!bot) y = Section(u, x, y + 14, w, L"Post clips in Discord", L"With the tone deaf bot: /p clip name, /list words or /game name, in any chat that has it.");
+        if (!bot) y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+            Rect r = Row(u, x, ry, w, L"Post my clips with /p", d.post_clips ? (a.remote ? a.bot_status : BotStatus()) : L"Off. Turn it on to post the clips on this PC with /p in Discord. Nothing is uploaded until you type it.", 60);
+            if (!dry) { bool v = d.post_clips; if (u.Toggle(Ui::Id(L"post-clips"), r, &v)) { d.post_clips = v; Commit(c); } }
         });
         if (bot) y = Section(u, x, y + 14, w, L"Clip bot", L"Post your clips in Discord: ,p clip name in a server, or /p clip name in any chat. It's your own bot, run by tone deaf on this PC.");
         if (bot) y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {

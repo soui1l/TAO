@@ -132,12 +132,14 @@ void DiscordUpdate(const DiscordState& s);   // cheap when nothing changed: call
 bool DiscordRunning();                         // the Discord app is open on this PC
 std::string DiscordActivityJson(const DiscordState& s);   // what goes to Discord ("null" = clear)
 const char* DiscordAppId();                    // the tao app in the Discord Developer Portal (presence + clip bot)
-std::vector<std::string> DiscordLocalUsers();  // Discord accounts that have been signed in to the Discord app on this PC
+std::vector<std::string> DiscordLocalUsers();  // Discord accounts that have been signed in to the Discord app on this PC, the latest last
 bool DiscordProbeUser();                       // ask the Discord app on this PC who's signed in (false: Discord isn't open)
 
 // Clip bot (src/bot.cpp): the user's own Discord bot posts their clips (",p name" / "/p name"). Runs in the recorder
 // while it's on. The token is kept DPAPI-encrypted in tao.ini: only this Windows user on this PC can read it.
 void BotUpdate(bool on, const std::wstring& token_blob, const std::wstring& valorant_key_blob);   // cheap when nothing changed
+void RelayUpdate(bool on);                                  // everyone else's PC: answer this person's /p from the clips here
+bool BotRelayOk(const std::string& message_json, const std::string& me);   // Discord's copy of a /p: typed by me, and not answered yet
 std::wstring BotStatus();                                   // one line for Settings > Discord
 std::wstring BotProtectToken(const std::wstring& token);    // -> what goes in tao.ini ("" on failure)
 std::string BotUnprotectToken(const std::wstring& blob);
@@ -210,6 +212,7 @@ struct Settings {
     bool bot = false;                   // clip bot (Settings > Discord)
     std::wstring bot_token;             // DPAPI-encrypted ("dpapi:...")
     std::wstring val_key;               // HenrikDev API key for ,val, DPAPI-encrypted like the token
+    bool post_clips = true;             // /p in Discord posts this PC's clips, for the account signed in here (not on the bot owner's PC: the bot does it)
     // hotkeys: action key -> combo ("" = off)
     std::vector<std::pair<std::wstring, std::wstring>> hotkeys;
     // games

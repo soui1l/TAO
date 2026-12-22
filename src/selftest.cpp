@@ -370,6 +370,11 @@ int SelfTest(App& a, const std::wstring& out) {
         std::string ix = R"({"id":"1","type":2,"token":"t","member":{"user":{"id":"4242","username":"x"}},"data":{"name":"p","options":[{"type":3,"name":"clip","value":"caf\u00e9 \"clutch\""}]}})";
         std::wstring who; BotCmd ic;
         check(BotReadInteraction(ix, &who, &ic) && who == L"4242" && ic.name == L"p" && ic.arg == L"caf\u00e9 \"clutch\"", "clip bot: reads a / command from Discord (user, command, clip name)", 0);
+        auto mine = [](const char* rest, const char* me) { return BotRelayOk(std::string(R"({"id":"9","flags":128,"content":"","embeds":[],"attachments":[],"components":[])") + rest + "}", me); };
+        const char* asked = R"(,"interaction_metadata":{"id":"8","type":2,"user":{"id":"4242"}})";
+        check(mine(asked, "4242") && mine(R"(,"interaction":{"id":"8","user":{"id":"4242"}})", "4242") && !mine(asked, "4243") && !mine(asked, "") && !mine("", "") && !mine("", "4242") &&
+              !BotRelayOk(std::string(R"({"embeds":[{"title":"x"}])") + asked + "}", "4242") && !BotRelayOk("", ""),
+              "clip bot: a friend's PC answers only its own person's /p, once", 0);
         std::string card = BotClipCard(L"hell *1* \"x\"", L"VALORANT", 15.4, 1080, 60, 134107738000000000LL), odd = BotClipCard(L"\u5263", L"", 0, 0, 0, 0);
         check(card == "32768|### hell \\*1\\* \"x\"|attachment://hell_1_x.mp4|-# VALORANT \xC2\xB7 0:15 \xC2\xB7 1080p60 \xC2\xB7 <t:1766300200:R>" && odd == "32768|### \xE5\x89\xA3|attachment://clip.mp4",
               "clip bot: a clip becomes one post with its name, video and details", 0);

@@ -80,10 +80,11 @@ void LearnUser(const std::string& ready) {
     if (id.size() < 5) return;
     std::lock_guard<std::mutex> l(g_um);
     LoadUsers();
-    if (std::find(g_users.begin(), g_users.end(), id) != g_users.end()) return;
-    g_users.push_back(id);
+    if (!g_users.empty() && g_users.back() == id) return;
+    std::erase(g_users, id);
+    g_users.push_back(id);   // the latest is last
     CreateDirectoryW((ExeDir() + L"\\cache").c_str(), nullptr);
-    if (FILE* f = _wfopen(UsersFile().c_str(), L"a")) { fprintf(f, "%s\n", id.c_str()); fclose(f); }
+    if (FILE* f = _wfopen(UsersFile().c_str(), L"w")) { for (auto& u : g_users) fprintf(f, "%s\n", u.c_str()); fclose(f); }
     Log("discord: learned this PC's Discord account");
 }
 

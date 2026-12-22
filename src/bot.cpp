@@ -1,7 +1,8 @@
 // Clip bot (Settings > Discord): the user's own Discord bot, run by the recorder while it's on. ",p clutch" in a server
 // (or a DM with the bot), or "/p clutch" anywhere the app is added (servers, DMs, group chats), posts that clip.
-// It posts the clips on this PC, so only the people whose PC this is can use it: the Discord accounts signed in to the
-// Discord app here, and the bot's owner. The stats, Roblox and music commands are for everyone.
+// The clips on this PC are only for the people whose PC this is: the Discord accounts signed in to the Discord app here, and
+// the bot's owner. Anyone else's / command goes to their own tone deaf, which posts their clip itself (Relay and Listen
+// below). The stats, Roblox and music commands are for everyone.
 // Gateway (WebSocket) and REST over WinHTTP, both built into Windows. Clips over Discord's upload limit are shrunk by a
 // short-lived "tone-deaf.exe --shrink" process, so the recorder never loads video decoders; the stats cards (,val ,dl ,ow) are
 // looked up and drawn by "--card" the same way, so their downloads and drawing never stay in the recorder's memory.
@@ -20,6 +21,7 @@
 #include <cwctype>
 #include <map>
 #include <random>
+#include <set>
 
 HRESULT SaveImage(const std::wstring& path, const uint8_t* bgra, UINT w, UINT h, UINT stride, bool jpeg, UINT max_w);   // src/image.cpp
 
@@ -241,6 +243,7 @@ struct Bot {
     std::condition_variable cv;   // wakes waits when stopping
     HINTERNET ses = nullptr, ws = nullptr;
     std::map<std::string, std::vector<std::wstring>> lists;   // user -> the clips of their last list, for ",p 3"
+    std::set<std::string> answered;   // the friend side: interaction tokens already taken, so each /p is answered once
     std::atomic<double> limit{20e6};   // Discord's upload limit here (learned: drops to 10 MB if Discord says it's smaller)
 
     void Status(const std::wstring& s) { if (!stop) SetStatus(s); }
@@ -272,7 +275,7 @@ struct Bot {
             HANDLE f = file.empty() ? INVALID_HANDLE_VALUE : CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
             if (r && (file.empty() || f != INVALID_HANDLE_VALUE)) {
                 WinHttpSetTimeouts(r, 15000, 15000, 120000, 120000);
-                std::wstring hdr = W("Authorization: Bot " + token + "\r\nContent-Type: ") +
+                std::wstring hdr = W((token.empty() ? std::string() : "Authorization: Bot " + token + "\r\n") + "Content-Type: ") +   // no token: a friend's PC answering its own /p
                                    (file.empty() ? L"application/json" : W(std::string("multipart/form-data; boundary=") + kBoundary)) + L"\r\n";
                 uint64_t fsz = file.empty() ? 0 : FileSize(file);
                 DWORD total = (DWORD)(body.size() + fsz + tail.size()), n = 0;
@@ -1245,7 +1248,99 @@ std::string Choices(const J& d) {   // autocomplete: clips (or games) as the use
 }
 
 bool Slow(const BotCmd& c) { return c.name == L"val" || c.name == L"dl" || c.name == L"ow" || c.name == L"roblox" || c.name == L"music"; }   // asks other sites: can take a few seconds
-bool OwnerOnly(const BotCmd& c) { return c.name == L"p" || c.name == L"list" || c.name == L"game"; }      // posts this PC's clips: the owner only
+bool OwnerOnly(const BotCmd& c) { return c.name == L"p" || c.name == L"list" || c.name == L"game"; }      // about the clips on a PC: only for the person whose PC it is
+
+// ---------------------------------------------------------------- friends' clips: their /p, answered by their own tone deaf
+// The bot passes the command on through ntfy.sh (not stored there: "Cache: no"), on a topic made from the Discord account that
+// typed it. The tone deaf on that person's PC listens on the topic of the account signed in to Discord there, so there is
+// nothing to link. It answers with the interaction's own token: the clip goes from their PC straight to Discord.
+// Anyone can work out a topic and send to it, so the friend's side believes nothing it hears: Discord itself has to say that the
+// command is this PC's person's and still unanswered (BotRelayOk), and it only ever posts to this app's interactions.
+// ponytail: whoever listens on someone's topic can answer their /p instead (never get their clips). Closing that needs a
+// key per person, confirmed once in Discord.
+std::string Topic(const std::string& user) {
+    std::string s = "tone deaf clips " + user, o = "td";
+    BYTE h[32]; DWORD n = sizeof h;
+    if (user.empty() || !CryptHashCertificate2(L"SHA256", 0, nullptr, (const BYTE*)s.data(), (DWORD)s.size(), h, &n)) return "";
+    for (int i = 0; i < 16; i++) { char b[3]; snprintf(b, 3, "%02x", h[i]); o += b; }
+    return o;
+}
+bool TokenOk(const std::string& t) {   // it becomes part of an address: nothing that could lead to another one
+    return !t.empty() && t.size() < 1000 && std::all_of(t.begin(), t.end(), [](unsigned char ch) { return isalnum(ch) || ch == '-' || ch == '_' || ch == '='; });
+}
+bool Answered(const J& m) { return !m["content"].s.empty() || !m["embeds"].a.empty() || !m["attachments"].a.empty() || !m["components"].a.empty(); }
+
+void Relay(std::shared_ptr<Bot> b, const std::string& user, const BotCmd& c, const std::string& token) {   // the bot's side
+    std::string edit = "/webhooks/" + b->app + "/" + token + "/messages/@original", out;
+    std::string ask = "{\"token\":" + Js(token) + ",\"cmd\":" + Jw(c.name) + ",\"arg\":" + Jw(c.arg.substr(0, 200)) + "}";   // ntfy takes 4 KB
+    if (b->Web("https://ntfy.sh/" + Topic(user), &out, "Cache: no\r\nFirebase: no\r\n", ask) != 200) {
+        b->Rest("PATCH", edit, Oops(L"Couldn't pass that on to your PC right now. Try again in a minute."));
+        return;
+    }
+    b->Wait(15000);   // their PC says "Uploading..." within a few seconds
+    if (b->stop || b->Rest("GET", edit, "", &out) != 200 || Answered(ParseJson(out))) return;
+    b->Rest("PATCH", edit, Oops(L"No answer from tone deaf on your PC. This posts your own clips, so you need [tone deaf](" + std::wstring(kGetUrl) +
+                                L") running on your PC, with this Discord account signed in to the Discord app there."));
+}
+
+void OnRelay(std::shared_ptr<Bot> b, J ask) {   // the friend's side: a /p for this PC's person
+    BotCmd c{W(ask["cmd"].s), W(ask["arg"].s)};
+    const std::string &token = ask["token"].s, edit = "/webhooks/" + b->app + "/" + token + "/messages/@original";
+    if (!OwnerOnly(c) || !TokenOk(token)) return;
+    { std::lock_guard<std::mutex> l(b->m); if (!b->answered.insert(token).second) return; }
+    DiscordProbeUser();   // maybe someone else just signed in here
+    auto mine = DiscordLocalUsers();
+    std::string out;
+    if (mine.empty() || b->Rest("GET", edit, "", &out) != 200 || !BotRelayOk(out, mine.back())) { Log("bot: ignored a command that isn't from this PC's Discord account"); return; }
+    Log("bot: /%ls from this PC's Discord account", c.name.c_str());
+    Reply r = Do(*b, mine.back(), c, true);
+    std::string msg = Msg(r.e);
+    if (r.clip.path.empty()) { b->Rest("PATCH", edit, msg + "}"); return; }
+    Embed wait = r.e; wait.footer = L"Uploading...";   // shows at once: the bot is waiting to hear from this PC
+    b->Rest("PATCH", edit, Msg(wait) + "}");
+    std::wstring err;
+    if (!b->Upload("PATCH", edit, msg, r.clip, &err, ClipCard(r.clip) + ",\"embeds\":[]")) b->Rest("PATCH", edit, Oops(L"Couldn't post " + Md(r.clip.name) + L": " + err));   // embeds: the "Uploading..." card has to go
+}
+
+// The friend's side: one long request to ntfy.sh that hears the bot's messages as they come (a line of JSON each,
+// keepalives every 45 s). Reconnects with a growing pause. b->ws holds the open request, so Stop() can cut it.
+void Listen(std::shared_ptr<Bot> b) {
+    b->ses = WinHttpOpen(L"tone deaf", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    for (int backoff = 2; !b->stop;) {
+        DiscordProbeUser();
+        auto mine = DiscordLocalUsers();
+        if (mine.empty()) { b->Status(L"Open the Discord app on this PC, so tone deaf knows which account is yours."); b->Wait(20000); continue; }
+        const std::string me = mine.back();   // the account signed in last: others who once used this PC don't get its clips
+        HINTERNET c = WinHttpConnect(b->ses, L"ntfy.sh", INTERNET_DEFAULT_HTTPS_PORT, 0);
+        HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", W("/" + Topic(me) + "/json").c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
+        { std::lock_guard<std::mutex> l(b->m); if (b->stop && r) { WinHttpCloseHandle(r); r = nullptr; } b->ws = r; }
+        DWORD st = 0, sl = sizeof st;
+        bool up = r && WinHttpSetTimeouts(r, 10000, 10000, 10000, 100000) && WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0, nullptr, 0, 0, 0) &&
+                  WinHttpReceiveResponse(r, nullptr) && WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &st, &sl, WINHTTP_NO_HEADER_INDEX) && st == 200;
+        if (up) { Log("bot: waiting for this PC's /p"); b->Status(L"Ready. In Discord, /p and a clip name posts one of the clips on this PC. Only you can."); backoff = 2; }
+        std::string buf;
+        for (DWORD n = 0; up && !b->stop && WinHttpQueryDataAvailable(r, &n) && n;) {
+            size_t at = buf.size(); DWORD got = 0;
+            buf.resize(at + n);
+            if (!WinHttpReadData(r, buf.data() + at, n, &got)) break;
+            buf.resize(at + got);
+            for (size_t nl; (nl = buf.find('\n')) != std::string::npos; buf.erase(0, nl + 1)) {
+                J e = ParseJson(buf.substr(0, nl));
+                if (e["event"].s == "message") std::thread(OnRelay, b, ParseJson(e["message"].s)).detach();
+            }
+            if (buf.size() > 65536) buf.clear();
+            DiscordProbeUser();
+            if (DiscordLocalUsers().back() != me) break;   // another account signed in here: listen for that one
+        }
+        { std::lock_guard<std::mutex> l(b->m); if (b->ws) { WinHttpCloseHandle(b->ws); b->ws = nullptr; } }
+        if (c) WinHttpCloseHandle(c);
+        if (b->stop) break;
+        if (!up) b->Status(L"Can't reach ntfy.sh, which passes on your /p. Trying again...");
+        b->Wait(backoff * 1000);
+        backoff = std::min(60, backoff * 2);
+    }
+    if (b->ses) WinHttpCloseHandle(b->ses);
+}
 
 void OnInteraction(std::shared_ptr<Bot> b, J d) {
     std::string cb = "/interactions/" + d["id"].s + "/" + d["token"].s + "/callback", user;
@@ -1256,8 +1351,9 @@ void OnInteraction(std::shared_ptr<Bot> b, J d) {
     bool ok = (type != 4 && !OwnerOnly(c)) || b->Allowed(user), slow = Slow(c);
     if (type == 4) { b->Rest("POST", cb, "{\"type\":8,\"data\":{\"choices\":" + (ok ? Choices(d) : std::string("[]")) + "}}"); return; }
     if (type != 2) return;
-    if (!ok) {   // someone else's /p: only they see this
-        b->Rest("POST", cb, "{\"type\":4,\"data\":" + Msg(Say(L"/p, /list and /game post the clips on the bot owner's PC, so only they can use them. /val, /dl, /ow, /roblox and /music work for everyone.").e) + ",\"flags\":64}}");
+    if (!ok) {   // someone else's clips: their own tone deaf answers (a list: only they see it)
+        b->Rest("POST", cb, c.name == L"list" ? "{\"type\":5,\"data\":{\"flags\":64}}" : "{\"type\":5}");
+        Relay(b, user, c, d["token"].s);
         return;
     }
     if (slow) b->Rest("POST", cb, "{\"type\":5}");   // Discord wants an answer within 3 s: "thinking...", then the card
@@ -1413,6 +1509,7 @@ void Run(std::shared_ptr<Bot> b) {
 
 struct Ctl { std::mutex m; std::shared_ptr<Bot> run; bool on = false; std::wstring blob; };
 Ctl& C() { static Ctl* c = new Ctl; return *c; }   // never destroyed: bot threads are detached
+Ctl& R() { static Ctl* c = new Ctl; return *c; }   // the friend side (Listen)
 }  // namespace
 
 // ---------------------------------------------------------------- public
@@ -1430,6 +1527,23 @@ void BotUpdate(bool on, const std::wstring& blob, const std::wstring& val_blob) 
     b->token = token;
     c.run = b;
     std::thread(Run, b).detach();
+}
+
+void RelayUpdate(bool on) {   // the friend side: listen while it's on
+    Ctl& c = R();
+    std::lock_guard<std::mutex> l(c.m);
+    if (on == c.on) return;
+    c.on = on;
+    if (c.run) { c.run->Stop(); c.run.reset(); }
+    if (!on) return;
+    c.run = std::make_shared<Bot>();   // no token: it only answers interactions
+    c.run->app = DiscordAppId();
+    std::thread(Listen, c.run).detach();
+}
+bool BotRelayOk(const std::string& message_json, const std::string& me) {
+    J m = ParseJson(message_json);
+    const std::string &now = m["interaction_metadata"]["user"]["id"].s, &old = m["interaction"]["user"]["id"].s;   // old: its name before
+    return !me.empty() && (now.empty() ? old : now) == me && !Answered(m);
 }
 
 std::wstring BotStatus() { std::lock_guard<std::mutex> l(g_sm); return g_status; }
