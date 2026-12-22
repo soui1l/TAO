@@ -17,10 +17,16 @@ std::string Sha256(std::string& d) {
     return s;
 }
 
-// The installer replaces the copy in Programs\tone-deaf; a copy anywhere else has to be replaced by hand.
+// The installer replaces the copy in Programs\tone-deaf; for a copy anywhere else it is told which exe to replace.
 bool Installed() {
     wchar_t dir[MAX_PATH];
     return SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, dir)) && !_wcsicmp(ExeDir().c_str(), (std::wstring(dir) + L"\\Programs\\tone-deaf").c_str());
+}
+
+bool CanWrite() {   // may the installer (no admin) put a new exe in this folder?
+    HANDLE f = CreateFileW((ExeDir() + L"\\update.tmp").c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    return CloseHandle(f);
 }
 
 const wchar_t* Busy() {   // the installer closes tone deaf: never in the middle of these
@@ -35,7 +41,9 @@ void Install(const std::string& exe) {
     bool ok = f && fwrite(exe.data(), 1, exe.size(), f) == exe.size();
     if (f && fclose(f)) ok = false;
     // /update: setup waits for tone deaf to close by itself, then installs and starts the new one
-    if (!ok || (INT_PTR)ShellExecuteW(nullptr, L"open", path.c_str(), L"/update", nullptr, SW_SHOWNORMAL) <= 32) return Set(UpdateInfo::Available, L"Couldn't start the installer. Try again.");
+    wchar_t self[MAX_PATH]; GetModuleFileNameW(nullptr, self, MAX_PATH);
+    std::wstring args = Installed() ? L"/update" : L"/update \"" + std::wstring(self) + L"\"";
+    if (!ok || (INT_PTR)ShellExecuteW(nullptr, L"open", path.c_str(), args.c_str(), nullptr, SW_SHOWNORMAL) <= 32) return Set(UpdateInfo::Available, L"Couldn't start the installer. Try again.");
     Log("update: installing %ls", g.version.c_str());
     if (TheApp().remote) LinkSend(false, kCmdExit, L"");
     CloseMainWindow();
@@ -78,9 +86,9 @@ void UpdateCheck() {
 }
 
 void UpdateInstall() {
-    if (!Installed()) {
+    if (!CanWrite()) {
         ShellExecuteW(nullptr, L"open", (std::wstring(kGetUrl) + L"/releases/latest").c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        return Set(UpdateInfo::Available, L"This copy isn't in the install folder, so it can't update itself. Download the new version from the page that opened.");
+        return Set(UpdateInfo::Available, L"Windows doesn't let tone deaf change its own folder, so it can't update itself. Download the new version from the page that opened.");
     }
     if (auto why = Busy()) return Set(UpdateInfo::Available, why);
     Set(UpdateInfo::Working, L"Downloading " + g.version + L"...");

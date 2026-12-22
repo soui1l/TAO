@@ -2,6 +2,7 @@
 //   tone-deaf-setup.exe         no questions: install/upgrade to %LOCALAPPDATA%\Programs\tone-deaf (an older
 //                               Programs\TAO moves over), Start menu + desktop shortcuts, Apps & features entry, then start it
 //   tone-deaf-setup.exe /update the same, run by tone deaf's own update button: gives it time to close by itself first
+//   tone-deaf-setup.exe /update "D:\some folder\tone-deaf.exe"  a copy outside the install folder: replaces only that exe
 //   uninstall.exe /uninstall    (this same exe, copied into the install folder) removes tone deaf; clips are kept
 //   add /S to either for no dialogs
 #include <windows.h>
@@ -14,6 +15,7 @@ static const wchar_t* kUninstKey = L"Software\\Microsoft\\Windows\\CurrentVersio
 static const wchar_t* kOldUninstKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TAO";   // before 0.2.1
 static const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 static std::wstring g_dir;
+static std::wstring g_exe = L"tone-deaf.exe";   // a copy updated in place may have another name
 static bool g_update; // /update: tone deaf is closing by itself, wait for it
 static bool g_quiet;  // /S: no dialogs, TAO not started (scripted installs, tests)
 
@@ -33,7 +35,7 @@ static void CloseRunning(const std::wstring& dir) {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     PROCESSENTRY32W pe{sizeof(pe)};
     for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
-        if (lstrcmpiW(pe.szExeFile, L"tone-deaf.exe") && lstrcmpiW(pe.szExeFile, L"TAO.exe")) continue;
+        if (lstrcmpiW(pe.szExeFile, g_exe.c_str()) && lstrcmpiW(pe.szExeFile, L"TAO.exe")) continue;
         HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID);
         if (!h) continue;
         wchar_t path[MAX_PATH]; DWORD n = MAX_PATH;
@@ -50,12 +52,12 @@ static bool WriteTao() {
     if (!r) return false;
     const void* data = LockResource(LoadResource(nullptr, r));
     DWORD size = SizeofResource(nullptr, r);
-    std::wstring tmp = g_dir + L"\\tone-deaf.exe.new";
+    std::wstring tmp = g_dir + L"\\" + g_exe + L".new";
     HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return false;
     DWORD w = 0; BOOL ok = WriteFile(f, data, size, &w, nullptr) && w == size;
     CloseHandle(f);
-    if (ok) ok = MoveFileExW(tmp.c_str(), (g_dir + L"\\tone-deaf.exe").c_str(), MOVEFILE_REPLACE_EXISTING);
+    if (ok) ok = MoveFileExW(tmp.c_str(), (g_dir + L"\\" + g_exe).c_str(), MOVEFILE_REPLACE_EXISTING);
     if (!ok) DeleteFileW(tmp.c_str());
     return ok;
 }
@@ -135,6 +137,18 @@ static int Install() {
     return 0;
 }
 
+// A copy outside the install folder: settings sit next to the exe, so replacing just the exe keeps everything.
+static int UpdateCopy(const std::wstring& exe) {
+    size_t cut = exe.rfind(L'\\');
+    if (cut == std::wstring::npos || GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) return 2;
+    g_dir = exe.substr(0, cut); g_exe = exe.substr(cut + 1);
+    CloseRunning(g_dir);
+    bool ok = WriteTao();
+    if (!ok) Say(L"Couldn't replace tone deaf's exe, so this is still the old version. Try the update again.", MB_ICONERROR);
+    if (!g_quiet) ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, g_dir.c_str(), SW_SHOWNORMAL);
+    return ok ? 0 : 2;
+}
+
 // Deletes files (wildcards too) or a folder inside the install folder.
 static void Remove(const wchar_t* what) {
     std::wstring from = g_dir + L"\\" + what + L'\0';   // a list ends with two zeros
@@ -177,6 +191,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmd, int) {
     g_dir = Known(FOLDERID_LocalAppData) + L"\\Programs\\tone-deaf";
     g_quiet = wcsstr(cmd, L"/S");
     g_update = wcsstr(cmd, L"/update");
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (g_update && argv && argc > 1 && argv[argc - 1][0] != L'/') return UpdateCopy(argv[argc - 1]);   // the path comes last
     if (!wcsstr(cmd, L"/uninstall")) return Install();
     return ContinueFromTemp(cmd) ? 0 : Uninstall();
 }
