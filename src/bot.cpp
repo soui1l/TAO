@@ -1223,10 +1223,14 @@ void Tell(Bot& b, const J& d, const std::wstring& t) {     // a / command's answ
     if (Slash(d)) b.Rest("PATCH", "/webhooks/" + b.app + "/" + d["token"].s + "/messages/@original", Oops(t));
     else b.Rest("POST", "/channels/" + d["channel_id"].s + "/messages", Oops(t));
 }
+std::wstring GiveRights(const Bot& b, const J& d) {   // the / menu offers these in every server, also where the bot isn't (or may not do this)
+    return L"[Give the bot the rights here](https://discord.com/oauth2/authorize?client_id=" + W(b.app) + L"&integration_type=0&scope=bot+applications.commands&permissions=268561424&guild_id=" + W(d["guild_id"].s) + L")";
+}
 
 void Purge(Bot& b, const J& d, const BotCmd& c) {   // the newest messages above the command, then the command itself
     const std::string &channel = d["channel_id"].s, &me = d["id"].s, path = "/channels/" + channel + "/messages";
     int want = BotPurgeCount(c.arg), seen = 0, done = 0;
+    if (d["guild_id"].s.empty()) return Tell(b, d, L"This only works in a server.");
     if (!want) return Tell(b, d, L"`,purge` deletes the last 500 messages here. `,purge 50` deletes the last 50 (500 at most).");
     std::string before = me, out;
     while (seen < want && !b.stop) {
@@ -1247,7 +1251,7 @@ void Purge(Bot& b, const J& d, const BotCmd& c) {   // the newest messages above
         for (auto& id : fresh) if (!b.stop) done += b.Patient("DELETE", path + "/" + id) == 204;
         if (!done) break;   // no rights here
     }
-    if (!done) return Tell(b, d, L"Nothing deleted. Either there are no messages above, or the bot needs **Manage Messages** and **Read Message History** in this channel.");
+    if (!done) return Tell(b, d, L"Nothing deleted. Either there are no messages above, or the bot isn't in this server or lacks **Manage Messages** in this channel.\n" + GiveRights(b, d) + L", then try again.");
     Log("bot: ,purge deleted %d messages", done);
     std::wstring t = L"Deleted " + N(done) + (done == 1 ? L" message." : L" messages.");
     if (Slash(d)) return Tell(b, d, t);
@@ -1262,7 +1266,7 @@ void Remove(Bot& b, const J& d, const BotCmd& c) {   // every channel and role o
     const std::string &guild = d["guild_id"].s, server = "/guilds/" + guild;
     std::string here = d["channel_id"].s, out;
     if (guild.empty()) return Tell(b, d, L"This only works in a server.");
-    if (b.Rest("GET", server, "", &out) != 200) return Tell(b, d, L"The bot has to be a member of this server first.");
+    if (b.Rest("GET", server, "", &out) != 200) return Tell(b, d, L"The bot isn't in this server yet.\n" + GiveRights(b, d) + L", then try again.");
     J g = ParseJson(out);
     if (!b.Owner(g["owner_id"].s)) return Tell(b, d, L"This only works in a server you own.");
     bool sure = true;   // Discord answered every question about what is there
@@ -1280,7 +1284,7 @@ void Remove(Bot& b, const J& d, const BotCmd& c) {   // every channel and role o
     unsigned long long can = 0;
     if (b.Rest("GET", "/users/@me/guilds?limit=200", "", &out) == 200) for (auto& x : ParseJson(out).a) if (x["id"].s == guild) can = strtoull(x["permissions"].s.c_str(), nullptr, 10);
     if (!(can & 8) && (can & 0x10000010) != 0x10000010)   // Administrator, or Manage Channels and Manage Roles
-        return Tell(b, d, L"The bot needs **Manage Channels** and **Manage Roles** in this server. Give its role those in Server Settings > Roles, and drag that role to the top of the list.");
+        return Tell(b, d, L"The bot needs **Manage Channels** and **Manage Roles** in this server.\n" + GiveRights(b, d) + L", then drag its role to the top in Server Settings > Roles.");
     if (Low(c.arg) != L"yes")
         return Tell(b, d, L"This deletes " + what + L" in **" + Md(W(g["name"].s)) + L"**, with every message in them. It can't be undone.\n\nTo go ahead, " + yes + L".");
     Log("bot: ,remove: %d channels, %d roles", (int)chs.size(), (int)rls.size());
@@ -1561,12 +1565,10 @@ std::string Commands() {   // the / commands: in servers, the bot's DMs and grou
     };
     const char *steam = "Steam name, Steam ID or profile link", *btag = "BattleTag like Name#1234, Steam name or Steam profile link";
     auto cmd = [](const char* n, const char* d, const std::string& o) { return std::string("{\"type\":1,\"name\":\"") + n + "\",\"description\":\"" + d + "\",\"integration_types\":[0,1],\"contexts\":[0,1,2],\"options\":[" + o + "]}"; };
-    auto server = [](const char* n, const char* d, const char* perm, const std::string& o) {   // only where the bot is a member, and only shown to people with that right there
-        return std::string("{\"type\":1,\"name\":\"") + n + "\",\"description\":\"" + d + "\",\"integration_types\":[0],\"contexts\":[0],\"default_member_permissions\":\"" + perm + "\",\"options\":[" + o + "]}"; };
     return "[" + cmd("cmds", "What the bot can do", "") + "," +
            cmd("gif", "Turn a picture or video into a GIF", "{\"type\":11,\"name\":\"file\",\"description\":\"Picture or video, up to 32 MB (videos: the first 30 seconds)\",\"required\":true}") + "," +
-           server("purge", "Delete the last messages in this channel (bot owner only)", "8192", "{\"type\":4,\"name\":\"amount\",\"description\":\"How many, 1 to 500 (empty: 500)\",\"min_value\":1,\"max_value\":500}") + "," +
-           server("remove", "Delete every channel and role in your server (bot owner only)", "8", opt("confirm", "Type yes to really do it. Leave it empty to see what would be deleted", false, false)) + "," +
+           cmd("purge", "Delete the last messages in this channel (bot owner only)", "{\"type\":4,\"name\":\"amount\",\"description\":\"How many, 1 to 500 (empty: 500)\",\"min_value\":1,\"max_value\":500}") + "," +
+           cmd("remove", "Delete every channel and role in your server (bot owner only)", opt("confirm", "Type yes to really do it. Leave it empty to see what would be deleted", false, false)) + "," +
            cmd("p", "Post one of my clips", opt("clip", "Clip name, or a number from /list", false)) + "," +
            cmd("list", "Find my clips", opt("words", "Words in the clip name", false, false)) + "," +
            cmd("game", "Post my newest clip from a game", opt("game", "Game", true)) + "," +
@@ -1577,7 +1579,26 @@ std::string Commands() {   // the / commands: in servers, the bot's DMs and grou
            cmd("music", "Find a song with a preview (none: a random one)", opt("song", "Song name", false, false)) + "]";
 }
 
-void OnReady(std::shared_ptr<Bot> b) {   // who owns the bot (always allowed), and the / commands
+// "Add App" on the bot's profile: Discord's own setting for it adds only the / commands to a server, and the bot never joins.
+// The change that makes it add the bot too (with the rights of "Add to a server"), or "" when it already does. Discord may
+// replace the whole setting, so what is there for user installs goes back in as it was.
+std::string InstallFix(const J& app) {
+    const J& all = app["integration_types_config"];
+    if (all["0"].t != J::Obj) return "";   // server installs are off, or Discord didn't say
+    std::string o;
+    for (auto& kv : all.o) {
+        if (kv.second.t != J::Obj) continue;
+        const J& p = kv.second["oauth2_install_params"];
+        unsigned long long rights = strtoull(p["permissions"].s.c_str(), nullptr, 10);
+        std::string scopes;
+        for (auto& s : p["scopes"].a) { if (kv.first == "0" && s.s == "bot") return ""; scopes += (scopes.empty() ? "" : ",") + Js(s.s); }
+        if (kv.first == "0") { scopes = scopes.empty() ? "\"applications.commands\",\"bot\"" : scopes + ",\"bot\""; rights |= 117760; }
+        o += (o.empty() ? "" : ",") + Js(kv.first) + ":" + (scopes.empty() ? "{}" : "{\"oauth2_install_params\":{\"scopes\":[" + scopes + "],\"permissions\":\"" + std::to_string(rights) + "\"}}");
+    }
+    return "{\"integration_types_config\":{" + o + "}}";
+}
+
+void OnReady(std::shared_ptr<Bot> b) {   // who owns the bot (always allowed), the / commands, and that it can be added to servers
     std::string r;
     if (b->Rest("GET", "/oauth2/applications/@me", "", &r) == 200) {
         J a = ParseJson(r);
@@ -1592,6 +1613,9 @@ void OnReady(std::shared_ptr<Bot> b) {   // who owns the bot (always allowed), a
         if (b->Rest("PUT", "/applications/" + b->app + "/commands", cmds) < 300)
             b->Status(BotStatus() + L" For DMs and group chats, turn on User Install (Developer Portal > Installation).");
     }
+    if (b->Rest("GET", "/applications/@me", "", &r) != 200) return;
+    std::string fix = InstallFix(ParseJson(r));
+    if (!fix.empty()) Log("bot: \"Add App\" only added the commands, now the bot too: %d", b->Rest("PATCH", "/applications/@me", fix));
 }
 
 bool Recv(HINTERNET ws, std::string* msg, USHORT* close) {
@@ -1655,7 +1679,7 @@ void Run(std::shared_ptr<Bot> b) {
                         b->me = d["user"]["username"].s + (disc.empty() || disc == "0" ? "" : "#" + disc);
                         b->app = d["application"]["id"].s;
                         backoff = 2;
-                        Log("bot: online as %s%s", b->me.c_str(), b->content ? "" : " (Message Content off: / commands only)");
+                        Log("bot: online as %s, in %d servers%s", b->me.c_str(), (int)d["guilds"].a.size(), b->content ? "" : " (Message Content off: / commands only)");
                         b->Status(L"Online as " + W(b->me) + (b->content ? L". Try ,p in a server or /p in any chat." :
                                   L". ,p needs Message Content (Developer Portal > Bot); /p works."));
                         std::thread(OnReady, b).detach();
@@ -1920,6 +1944,8 @@ std::string BotServerTest() {
     };
     reset(); slash("purge", "", "friend"); slash("remove", "\"yes\"", "friend");
     if (msgs.size() != 620 || chans.size() != 3 || roles.size() != 4 || !hidden || posted) return "someone else could use the / versions";
+    b->app = "77"; perms = "0"; slash("remove", "\"yes\"", "me"); perms = "268435472";
+    if (chans.size() != 3 || said.find("client_id=77&") == std::string::npos || said.find("&guild_id=g)") == std::string::npos) return "/remove without rights: " + said;
     slash("purge", "3", "me");
     if (msgs.size() != 617 || !hidden || posted || said != "Deleted 3 messages.") return "/purge 3 left " + std::to_string(msgs.size()) + ": " + said;
     slash("remove", "", "me");
@@ -1929,7 +1955,12 @@ std::string BotServerTest() {
     J list = ParseJson(Commands());
     for (const char* n : {"gif", "purge", "remove", "p", "cmds"}) if (std::none_of(list.a.begin(), list.a.end(), [&](const J& x) { return x["name"].s == n && x["options"].t == J::Arr; })) return "missing from the / menu: " + std::string(n);
     for (auto& x : list.a) for (auto& o : x["options"].a) if (x["description"].s.empty() || x["description"].s.size() > 100 || o["description"].s.empty() || o["description"].s.size() > 100) return "Discord would refuse the text of /" + x["name"].s;
+    for (auto& x : list.a) if (x["integration_types"].a.size() != 2 || x["contexts"].a.size() != 3 || x["default_member_permissions"].t != J::Null) return "/" + x["name"].s + " doesn't show everywhere /p does";
     if (list.a.size() != std::size(kNames)) return "the / menu has " + std::to_string(list.a.size()) + " commands";
+    auto fix = [](const std::string& cfg) { return InstallFix(ParseJson("{\"integration_types_config\":" + cfg + "}")); };
+    const std::string cmds_only = R"({"oauth2_install_params":{"scopes":["applications.commands"],"permissions":"0"}})", both = R"({"oauth2_install_params":{"scopes":["applications.commands","bot"],"permissions":"117760"}})";
+    if (fix("{\"0\":" + cmds_only + ",\"1\":" + cmds_only + "}") != "{\"integration_types_config\":{\"0\":" + both + ",\"1\":" + cmds_only + "}}") return "Add App: " + fix("{\"0\":" + cmds_only + ",\"1\":" + cmds_only + "}");
+    if (fix("{\"0\":{},\"1\":{}}") != "{\"integration_types_config\":{\"0\":" + both + ",\"1\":{}}}" || !fix("{\"0\":" + both + ",\"1\":" + cmds_only + "}").empty() || !fix("{\"1\":{}}").empty() || !InstallFix(J{}).empty()) return "Add App: changed what it shouldn't";
     auto pick = [](const char* json) { return FindMedia(ParseJson(json)).url; };
     if (pick(R"({"token":"t","data":{"name":"gif","options":[{"type":11,"name":"file","value":"7"}],"resolved":{"attachments":{"7":{"content_type":"video/mp4","url":"https://cdn.discordapp.com/ephemeral-attachments/1/7/a.mp4"}}}}})") != "https://cdn.discordapp.com/ephemeral-attachments/1/7/a.mp4") return "/gif: attachment";
     if (pick(R"({"attachments":[{"content_type":"text/plain","url":"https://cdn.discordapp.com/a.txt"},{"content_type":"video/mp4","url":"https://cdn.discordapp.com/a.mp4"}],"referenced_message":{"attachments":[{"content_type":"image/png","url":"https://cdn.discordapp.com/b.png"}]}})") != "https://cdn.discordapp.com/a.mp4") return ",gif: attachment";
