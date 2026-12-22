@@ -346,6 +346,10 @@ int SelfTest(App& a, const std::wstring& out) {
               dl(L"match https://steamcommunity.com/profiles/76561198060265728/", L"100000000", L"match") && dl(L"https://steamcommunity.com/id/some_name/", L"id/some_name", L"") &&
               dl(L"[U:1:100000000]", L"100000000", L"") && dl(L"https://statlocker.gg/profile/100000000", L"100000000", L"") && !BotDlId(L" ", &vn, &vp) && !BotDlId(L"profile", &vn, &vp),
               "clip bot: reads ,dl with a Steam name, ID or profile link", 0);
+        auto ow = [&](const wchar_t* in, const wchar_t* w, const wchar_t* v) { return BotOwId(in, &vn, &vp) && vn == w && vp == v; };
+        check(BotParse(L",ow comp Name#1234", &bc) && bc.name == L"ow" && ow(L"comp Name#1234", L"Name#1234", L"comp") && ow(L"Name#1234", L"Name#1234", L"") && ow(L"heroes \"Some One\"", L"Some One", L"heroes") &&
+              ow(L"profile https://steamcommunity.com/id/some_name/", L"id/some_name", L"profile") && ow(L"match", L"match", L"") && dl(L"comp x", L"comp x", L"") && !BotOwId(L"comp", &vn, &vp),
+              "clip bot: reads ,ow with a BattleTag, Steam name or profile link", 0);
         std::string dh = R"([{"match_id":1,"hero_id":13,"start_time":1766200000,"game_mode":1,"match_mode":1,"player_team":0,"player_kills":1,"player_deaths":2,"player_assists":3,"net_worth":900,"match_duration_s":60,"match_result":1},)"
                          R"({"match_id":2,"hero_id":13,"start_time":1766300000,"game_mode":1,"match_mode":4,"player_team":1,"player_kills":14,"player_deaths":8,"player_assists":30,"net_worth":42600,"match_duration_s":2448,"match_result":1}])";
         check(BotDlLine(dh).find(L"**Victory** \u00b7 Haze \u00b7 Ranked \u00b7 14 / 8 / 30") == 0, "clip bot: the newest Deadlock match becomes one line", 0);

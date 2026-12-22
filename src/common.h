@@ -153,6 +153,7 @@ std::string BotClipCard(const std::wstring& name, const std::wstring& game, doub
 bool BotValId(const std::wstring& arg, std::wstring* name, std::wstring* tag, std::wstring* view);   // ,val [profile|match] "name#tag"
 std::wstring BotValLine(const std::string& match_json, const std::string& puuid);   // one Valorant match as one line
 bool BotDlId(const std::wstring& arg, std::wstring* who, std::wstring* view);       // ,dl [profile|match] "Steam name, ID or link"
+bool BotOwId(const std::wstring& arg, std::wstring* who, std::wstring* view);       // ,ow [profile|comp|heroes] "BattleTag, Steam name, ID or link"
 std::wstring BotDlLine(const std::string& history_json);                            // the newest Deadlock match as one line
 int BotCard(const std::wstring& base, const std::wstring& valorant_key_blob);       // tone-deaf.exe --card; 0 = done
 

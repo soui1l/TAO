@@ -3,7 +3,7 @@
 // It posts the clips on this PC, so only the people whose PC this is can use it: the Discord accounts signed in to the
 // Discord app here, and the bot's owner. Anyone else is told to get tao for their own clips.
 // Gateway (WebSocket) and REST over WinHTTP, both built into Windows. Clips over Discord's upload limit are shrunk by a
-// short-lived "tone-deaf.exe --shrink" process, so the recorder never loads video decoders; the stats cards (,val ,dl) are
+// short-lived "tone-deaf.exe --shrink" process, so the recorder never loads video decoders; the stats cards (,val ,dl ,ow) are
 // looked up and drawn by "--card" the same way, so their downloads and drawing never stay in the recorder's memory.
 #include "common.h"
 #include "editor.h"
@@ -233,7 +233,7 @@ std::string Unprotect(const std::wstring& blob) {
 
 // ---------------------------------------------------------------- one run of the bot (a new one when the token changes)
 constexpr const char* kBoundary = "taoClipBot9f3a7c2e";
-const wchar_t* kNames[] = {L"p", L"list", L"game", L"val", L"dl", L"roblox", L"music", L"cmds"};
+const wchar_t* kNames[] = {L"p", L"list", L"game", L"val", L"dl", L"ow", L"roblox", L"music", L"cmds"};
 
 struct Bot {
     std::string token, app, me, owner;
@@ -643,12 +643,12 @@ std::wstring Plain(const Sheet& s) {   // the same as text, for when there's no 
     for (auto& r : s.rows) o += L"**" + r.title + L"** \u00b7 " + r.sub + L" \u00b7 " + r.v[0] + L" \u00b7 " + r.right + L"\n";
     return o;
 }
-// The agents or heroes someone plays most: the top three as rows.
+// The agents or heroes someone plays most, as rows.
 struct Tally { std::wstring name; std::string icon; int n = 0, w = 0, l = 0; double k = 0, d = 0, a = 0, x = 0, y = 0; };   // x / y: the last column
 std::wstring Pct(double part, double all) { return all > 0 ? N(std::round(part * 100 / all)) + L"%" : L"\u2013"; }
-void Most(Sheet& s, std::vector<Tally> v, const wchar_t* last) {
+void Most(Sheet& s, std::vector<Tally> v, const wchar_t* last, size_t rows = 3) {
     std::stable_sort(v.begin(), v.end(), [](auto& p, auto& q) { return p.n > q.n; });
-    if (v.size() > 3) v.resize(3);
+    if (v.size() > rows) v.resize(rows);
     s.heading = L"Most played"; s.labels[0] = L"Matches"; s.labels[1] = L"Win rate"; s.labels[2] = L"KDA"; s.labels[3] = last;
     for (auto& t : v)
         s.rows.push_back({kGrey, t.icon, t.name, F(t.k / t.n, 1) + L" / " + F(t.d / t.n, 1) + L" / " + F(t.a / t.n, 1) + L" a match", L"",
@@ -961,7 +961,103 @@ Reply Deadlock(Bot& b, const std::wstring& arg, bool slash, const std::wstring& 
     return r;
 }
 
-// ",val" and ",dl", from the recorder: the --card helper looks it up and draws it (CardJob), this posts what it left.
+// ---------------------------------------------------------------- Overwatch (OverFast: Blizzard's public career pages, no key)
+// Those pages have no match history, and nothing public ties a Steam account to a BattleTag: a Steam name is looked for
+// among the Battle.net names, and only shown when exactly one player has it.
+const std::string kOw = "https://overfast-api.tekrop.fr";
+std::wstring OwRank(const J& r, int* order = nullptr) {   // {"division":"silver","tier":4} -> "Silver 4"; order: higher = better
+    static const char* div[] = {"bronze", "silver", "gold", "platinum", "emerald", "diamond", "master", "grandmaster", "ultimate"};
+    std::string d = r["division"].s;
+    if (d.empty()) return L"";
+    if (order) for (int i = 0; i < 9; i++) if (d == div[i]) *order = i * 5 + 6 - (int)r["tier"].n;
+    if (d == "ultimate") d = "champion";   // its name in the game
+    d[0] = (char)toupper((unsigned char)d[0]);
+    return W(d) + L" " + N(r["tier"].n);
+}
+
+// ",ow name#1234": ranks, win rate, KDA and most played heroes. ",ow comp name#1234": the same for competitive only.
+// ",ow heroes name#1234": the ten most played heroes. All as a picture saved to png (runs in the --card helper).
+Reply Overwatch(Bot& b, const std::wstring& arg, bool slash, const std::wstring& png) {
+    std::wstring who, view, tag;
+    if (!BotOwId(arg, &who, &view))
+        return Say(slash ? L"Type a BattleTag like `Name#1234`, a Steam name or a Steam profile link." : L"Type a BattleTag, Steam name or Steam profile link: `,ow Name#1234`, `,ow comp Name#1234` or `,ow heroes Name#1234`");
+    auto digits = [](const std::wstring& s) { return !s.empty() && std::all_of(s.begin(), s.end(), [](wchar_t ch) { return ch >= L'0' && ch <= L'9'; }); };
+    auto failed = [](int code) { return Say(code == 429 || code == 503 ? L"Too many Overwatch lookups right now. Try again in a minute." : Failed(L"the Overwatch stats service", code)); };
+    std::string out, id;
+    int code = 0;
+    size_t h = who.rfind(L'#');
+    if (h != std::wstring::npos && h > 0 && digits(who.substr(h + 1))) {
+        tag = who.substr(h); who = Trim(who.substr(0, h));
+        id = Url(who) + "-" + U8(tag.substr(1));
+    } else {
+        bool number = digits(who);   // never a BattleTag: those start with a letter
+        if (number || who.rfind(L"id/", 0) == 0) {   // a Steam ID or link: Steam's own page tells the name
+            b.Web("https://steamcommunity.com/" + (number ? "profiles/" + std::to_string(_wcstoui64(who.c_str(), nullptr, 10) + 76561197960265728ull) : "id/" + Url(who.substr(3))) + "?xml=1", &out);
+            const std::string open = "<steamID><![CDATA[";
+            size_t p = out.find(open), e = p == std::string::npos ? p : out.find("]]>", p);
+            if (e == std::string::npos) return Say(L"Couldn't find that Steam profile. A BattleTag always works: `Name#1234`");
+            who = Trim(W(out.substr(p + open.size(), e - p - open.size())));
+        }
+        if ((code = b.Web(kOw + "/players?limit=1&name=" + Url(who), &out)) != 200) return failed(code);
+        J found = ParseJson(out);
+        int n = (int)found["total"].n;
+        if (n != 1 || found["results"].a.empty())
+            return Say((n ? N(n) + L" Overwatch players are called **" + Md(who) + L"**." : L"No public Overwatch profile is called **" + Md(who) + L"** (capital letters count).") +
+                       L" Overwatch doesn't show which Steam account a player uses, so type the BattleTag: `Name#1234`");
+        id = found["results"].a[0]["blizzard_id"].s;
+    }
+    code = b.Web(kOw + "/players/" + id + "/summary", &out);
+    if (code == 404 || code == 422) return Say(L"No Overwatch player called **" + Md(who + tag) + L"**. Capital letters count, so type the BattleTag exactly as Battle.net shows it.");
+    if (code != 200) return failed(code);
+    J sum = ParseJson(out), st;
+    if ((code = b.Web(kOw + "/players/" + id + "/stats/summary" + (view == L"comp" ? "?gamemode=competitive" : ""), &out)) != 200) return failed(code);
+    st = ParseJson(out);
+    const J &g = st["general"], &avg = g["average"], &tot = g["total"], &pc = sum["competitive"]["pc"], &ranks = pc.t == J::Obj ? pc : sum["competitive"]["console"];
+    Sheet s;
+    s.name = W(sum["username"].s); s.tag = tag; s.banner = sum["namecard"].s;
+    std::wstring best;
+    int top = 0;
+    for (const char* q : {"tank", "damage", "support", "open"}) {
+        int order = 0;
+        std::wstring rk = OwRank(ranks[q], &order);
+        if (order > top) { top = order; best = rk; s.rank = ranks[q]["rank_icon"].s; }
+    }
+    auto role = [&](const char* q) { std::wstring rk = OwRank(ranks[q]); return rk.empty() ? std::wstring(L"Unranked") : rk; };
+    Reply r;
+    r.e.title = Md(s.name + tag);
+    r.e.url = L"https://overwatch.blizzard.com/en-us/career/" + W(id) + L"/";
+    r.e.thumb = W(sum["avatar"].s);
+    if (tag.empty()) r.e.footer = L"Found by name. Not the right player? Use the BattleTag.";
+    std::wstring rank = best.empty() ? L"Unranked" : best + (ranks["season"].n > 0 ? L" \u00b7 Season " + N(ranks["season"].n) : L"");
+    if (g["games_played"].n < 1) {
+        r.e.desc = L"Rank **" + rank + L"**\n" + (view == L"comp" ? L"No competitive matches to show. If there should be some, the profile is private:" : L"This profile is private, or has no matches yet. To show it:") +
+                   L" in Overwatch, set Options > Social > Career Profile Visibility to Public.";
+        return r;
+    }
+    J heroes = ParseJson(Cached(b, kOw + "/heroes"));
+    std::vector<Tally> played;
+    for (auto& [key, x] : st["heroes"].o) {
+        if (x["games_played"].n < 1) continue;
+        const J &t = x["total"], *info = &J::None();
+        for (auto& p : heroes.a) if (p["key"].s == key) info = &p;
+        played.push_back({W((*info)["name"].s.empty() ? key : (*info)["name"].s), (*info)["portrait"].s, (int)x["games_played"].n, (int)x["games_won"].n, (int)x["games_lost"].n,
+                          t["eliminations"].n, t["deaths"].n, t["assists"].n, t["damage"].n, x["time_played"].n / 600});
+    }
+    double n = g["games_played"].n;
+    std::wstring wl = N(g["games_won"].n) + L"W " + N(g["games_lost"].n) + L"L";
+    s.line = rank;
+    s.line2 = std::wstring(view == L"comp" ? L"Competitive" : L"Quick Play and Competitive") + L" \u00b7 " + N(n) + L" matches \u00b7 " + N(g["time_played"].n / 3600) + L" hours";
+    if (view != L"heroes")
+        s.tiles = {{L"Tank", role("tank"), L""}, {L"Damage", role("damage"), L""}, {L"Support", role("support"), L""}, {L"Win rate", Pct(g["games_won"].n, n), wl},
+                   {L"KDA", F(g["kda"].n, 2), F(tot["eliminations"].n / n, 1) + L" / " + F(tot["deaths"].n / n, 1) + L" / " + F(tot["assists"].n / n, 1) + L" a match"},
+                   {L"Eliminations", F(avg["eliminations"].n, 1), L"every 10 minutes"}, {L"Damage done", Souls(avg["damage"].n), L"every 10 minutes"}, {L"Healing", Souls(avg["healing"].n), L"every 10 minutes"}};
+    Most(s, played, L"Damage/10 min", view == L"heroes" ? 10 : 3);
+    r.e.desc = L"[See the full profile on Blizzard's site](" + r.e.url + L")";
+    if (DrawSheet(b, s, png)) { r.e.image = L"attachment://card.png"; r.e.thumb.clear(); } else r.e.desc = Plain(s) + r.e.desc;
+    return r;
+}
+
+// ",val", ",dl" and ",ow", from the recorder: the --card helper looks it up and draws it (CardJob), this posts what it left.
 Reply Card(const BotCmd& c, bool slash) {
     static std::mutex one; std::lock_guard<std::mutex> l(one);   // one at a time: the game comes first
     std::wstring base = TempFile(L"");
@@ -1056,7 +1152,7 @@ void LinkSave(const std::string& user, const std::string& code) {
 // ---------------------------------------------------------------- commands
 Reply Do(Bot& b, const std::string& user, const BotCmd& c, bool slash) {
     std::wstring pre = slash ? L"/" : L",";
-    if (c.name == L"val" || c.name == L"dl") return Card(c, slash);
+    if (c.name == L"val" || c.name == L"dl" || c.name == L"ow") return Card(c, slash);
     if (c.name == L"roblox") return Roblox(b, c.arg);
     if (c.name == L"music") return Music(b, c.arg);
     if (c.name == L"link") {
@@ -1070,6 +1166,8 @@ Reply Do(Bot& b, const std::string& user, const BotCmd& c, bool slash) {
                       pre + L"val profile name#tag` rank, win rate, KDA\n`" + pre + L"val match name#tag` scoreboard of the last match\n`" + pre +
                       (slash ? L"dl history" : L"dl") + L" name` last 10 Deadlock matches (Steam name, ID or profile link)\n`" + pre +
                       L"dl profile name` rank, win rate, heroes\n`" + pre + L"dl match name` both teams of the last match\n`" + pre +
+                      (slash ? L"ow profile" : L"ow") + L" name#1234` Overwatch ranks, win rate, KDA (BattleTag, Steam name or Steam profile link)\n`" + pre +
+                      L"ow comp name#1234` the same, competitive only\n`" + pre + L"ow heroes name#1234` most played heroes\n`" + pre +
                       L"roblox name` avatar and profile link\n\n**Music**\n`" + pre + L"music song` a song with a preview to play (no name: a random one)\n\n" +
                       L"**Your own clips**\n`/link clip name` post a clip from your own tone deaf. The first time, `/link` the code from its Settings > Discord");
         r.e.title = L"tone deaf bot";
@@ -1147,7 +1245,7 @@ bool ReadInteraction(const J& d, std::string* user, BotCmd* c) {
     *user = d["member"]["user"]["id"].s;
     if (user->empty()) *user = d["user"]["id"].s;
     c->name = W(d["data"]["name"].s); c->arg.clear();
-    std::wstring view;   // /val's and /dl's subcommand
+    std::wstring view;   // /val's, /dl's and /ow's subcommand
     for (auto& o : d["data"]["options"].a) {   // one text option, maybe inside a subcommand
         if (o["type"].n == 1) { view = W(o["name"].s); for (auto& s : o["options"].a) c->arg = Trim(W(s["value"].s)); }
         else c->arg = Trim(W(o["value"].s));
@@ -1176,7 +1274,7 @@ std::string Choices(const J& d) {   // autocomplete: clips (or games) as the use
     return o + "]";
 }
 
-bool Slow(const BotCmd& c) { return c.name == L"val" || c.name == L"dl" || c.name == L"roblox" || c.name == L"music"; }   // asks other sites: can take a few seconds
+bool Slow(const BotCmd& c) { return c.name == L"val" || c.name == L"dl" || c.name == L"ow" || c.name == L"roblox" || c.name == L"music"; }   // asks other sites: can take a few seconds
 bool OwnerOnly(const BotCmd& c) { return c.name == L"p" || c.name == L"list" || c.name == L"game"; }      // posts this PC's clips: the owner only
 
 // A friend's /p, passed to their tone deaf through ntfy.sh (not stored there: "Cache: no"). Their PC answers the
@@ -1245,7 +1343,7 @@ void OnInteraction(std::shared_ptr<Bot> b, J d) {
     BotCmd c;
     if (!ReadInteraction(d, &user, &c)) return;
     int type = (int)d["type"].n;
-    // /val, /dl, /roblox, /music, /cmds and linking: anyone. Suggestions are this PC's clip names, so never for others.
+    // /val, /dl, /ow, /roblox, /music, /cmds and linking: anyone. Suggestions are this PC's clip names, so never for others.
     bool ok = (type != 4 && !OwnerOnly(c)) || b->Allowed(user), slow = Slow(c);
     if (type == 4) { b->Rest("POST", cb, "{\"type\":8,\"data\":{\"choices\":" + (ok ? Choices(d) : std::string("[]")) + "}}"); return; }
     if (type != 2) return;
@@ -1254,7 +1352,7 @@ void OnInteraction(std::shared_ptr<Bot> b, J d) {
         if (code.empty()) {
             b->Rest("POST", cb, "{\"type\":4,\"data\":" + Msg(Say(L"Your clips are on your PC, so link it first (once): install tone deaf, turn on \"Post my clips with the tone deaf bot\" "
                 L"(Settings > Discord) and type `/link` with the code it shows. After that, `/link` and a clip name posts that clip. "
-                L"/val, /dl, /roblox and /music work for everyone.").e) + ",\"flags\":64}}");
+                L"/val, /dl, /ow, /roblox and /music work for everyone.").e) + ",\"flags\":64}}");
             return;
         }
         b->Rest("POST", cb, "{\"type\":5}");
@@ -1294,13 +1392,14 @@ std::string Commands() {   // the / commands: in servers, the bot's DMs and grou
     auto sub = [&](const char* n, const char* d, const char* who = "Riot ID with its tag, like name#1234") {   // /val history, /val profile, /val match: their own entries in Discord's list
         return std::string("{\"type\":1,\"name\":\"") + n + "\",\"description\":\"" + d + "\",\"options\":[" + opt("player", who, true, false) + "]}";
     };
-    const char* steam = "Steam name, Steam ID or profile link";
+    const char *steam = "Steam name, Steam ID or profile link", *btag = "BattleTag like Name#1234, Steam name or Steam profile link";
     auto cmd = [](const char* n, const char* d, const std::string& o) { return std::string("{\"type\":1,\"name\":\"") + n + "\",\"description\":\"" + d + "\",\"integration_types\":[0,1],\"contexts\":[0,1,2],\"options\":[" + o + "]}"; };
     return "[" + cmd("p", "Post one of my clips", opt("clip", "Clip name, or a number from /list", false)) + "," +
            cmd("list", "Find my clips", opt("words", "Words in the clip name", false, false)) + "," +
            cmd("game", "Post my newest clip from a game", opt("game", "Game", true)) + "," +
            cmd("val", "Valorant stats", sub("history", "Last 10 matches") + "," + sub("profile", "Rank, win rate, KDA and more") + "," + sub("match", "Scoreboard of the last match")) + "," +
            cmd("dl", "Deadlock stats", sub("history", "Last 10 matches", steam) + "," + sub("profile", "Rank, win rate, heroes and more", steam) + "," + sub("match", "Both teams of the last match", steam)) + "," +
+           cmd("ow", "Overwatch stats", sub("profile", "Ranks, win rate, KDA and more", btag) + "," + sub("comp", "The same, competitive only", btag) + "," + sub("heroes", "The 10 most played heroes", btag)) + "," +
            cmd("roblox", "A Roblox avatar and profile link", opt("username", "Roblox username", true, false)) + "," +
            cmd("music", "Find a song with a preview (none: a random one)", opt("song", "Song name", false, false)) + "," +
            cmd("link", "Post one of your own clips by name", opt("clip", "Clip name (the first time: the code in tone deaf, Settings > Discord)", true)) + "," +
@@ -1518,17 +1617,16 @@ bool BotReadInteraction(const std::string& json, std::wstring* user, BotCmd* c) 
     return ok;
 }
 
-static std::wstring TakeView(const std::wstring& arg, std::wstring* view) {   // "profile name" -> name, and view = profile
+static std::wstring TakeView(const std::wstring& arg, std::wstring* view, std::initializer_list<std::wstring> views = {L"profile", L"match"}) {   // "profile name" -> name, and view = profile
     std::wstring t;
     for (wchar_t ch : arg) if (ch != L'"' && ch != L'\u201c' && ch != L'\u201d') t += ch;
     t = Trim(t);
     view->clear();
-    for (std::wstring w : {L"profile", L"match"})
+    for (auto& w : views)
         if (Low(t.substr(0, w.size())) == w && (t.size() == w.size() || t[w.size()] == L' ')) { *view = w; return Trim(t.substr(w.size())); }
     return t;
 }
-bool BotDlId(const std::wstring& arg, std::wstring* who, std::wstring* view) {   // [profile|match] a Steam name, any kind of Steam ID, or a profile link -> name, account number or "id/custom-link-name"
-    std::wstring t = TakeView(arg, view);
+static bool SteamWho(std::wstring t, std::wstring* who) {   // a Steam name, any kind of Steam ID, or a profile link -> name, account number or "id/custom-link-name"
     if (t.rfind(L"[U:1:", 0) == 0) t = t.substr(5, t.find(L']') - 5);
     size_t at = std::wstring::npos;
     for (const wchar_t* k : {L"/profiles/", L"/profile/", L"/id/"}) if (at == std::wstring::npos && (at = t.find(k)) != std::wstring::npos) {
@@ -1541,6 +1639,8 @@ bool BotDlId(const std::wstring& arg, std::wstring* who, std::wstring* view) {  
     *who = t;
     return !t.empty() && t != L"id/" && t.size() <= 64;
 }
+bool BotDlId(const std::wstring& arg, std::wstring* who, std::wstring* view) { return SteamWho(TakeView(arg, view), who); }
+bool BotOwId(const std::wstring& arg, std::wstring* who, std::wstring* view) { return SteamWho(TakeView(arg, view, {L"profile", L"comp", L"heroes"}), who); }   // a BattleTag stays as it is
 
 bool BotValId(const std::wstring& arg, std::wstring* name, std::wstring* tag, std::wstring* view) {   // [profile|match] "name#tag" (quotes optional)
     std::wstring t = TakeView(arg, view);
@@ -1558,15 +1658,15 @@ std::wstring BotDlLine(const std::string& history_json) {
     return Plain(s);
 }
 
-// tone-deaf.exe --card <base>: one ",val" or ",dl" (asked in base.req): the answer goes to base.json, its picture to base.png.
+// tone-deaf.exe --card <base>: one ",val", ",dl" or ",ow" (asked in base.req): the answer goes to base.json, its picture to base.png.
 int BotCard(const std::wstring& base, const std::wstring& valorant_key_blob) {
     J q = ParseJson(ReadAll(base + L".req"));
     std::wstring name = W(q["name"].s), arg = W(q["arg"].s);
     g_valkey = valorant_key_blob;
     Bot b;
     b.ses = WinHttpOpen(L"tone deaf", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!b.ses || (name != L"val" && name != L"dl")) return 2;
-    Reply r = name == L"val" ? Val(b, arg, q["slash"].b, base + L".png") : Deadlock(b, arg, q["slash"].b, base + L".png");
+    if (!b.ses || (name != L"val" && name != L"dl" && name != L"ow")) return 2;
+    Reply r = (name == L"val" ? Val : name == L"dl" ? Deadlock : Overwatch)(b, arg, q["slash"].b, base + L".png");
     WinHttpCloseHandle(b.ses);
     return WriteAll(base + L".json", EmbedJson(r.e)) ? 0 : 3;
 }

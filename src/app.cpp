@@ -5,7 +5,7 @@
 //   TAO.exe --bench <sec> <out.json>   headless: record N seconds, write CPU/RAM/frame stats (bench/medal)
 //   TAO.exe --selftest <out.txt>       record, save a clip, read it back with Windows' demuxer, PASS/FAIL
 //   TAO.exe --shrink <in> <out> <bytes> the clip bot: a copy of a clip under Discord's upload limit
-//   TAO.exe --card <base>              the clip bot: one stats card (,val ,dl), asked in base.req, answered in base.json + base.png
+//   TAO.exe --card <base>              the clip bot: one stats card (,val ,dl ,ow), asked in base.req, answered in base.json + base.png
 #include "app.h"
 #include "library.h"
 #include <shellapi.h>

@@ -791,7 +791,7 @@ void SettingsPage(Ctx& pc) {
             r = Row(u, x, ry, w, L"Developer Portal", L"Turn on Message Content (Bot page) and User Install (Installation page). Turn off Public Bot so only you can add it to servers.", 134);
             if (!dry && u.Button(Ui::Id(L"bot-portal"), r, L"Open portal")) OpenWithShell(L"https://discord.com/developers/applications/" + AppId() + L"/bot");
             Divider(u, x, ry, w);
-            Row(u, x, ry, w, L"Commands", L",p name  post a clip (no name: your newest)    ,list words  find clips, then ,p 2    ,game name    ,cmds\n,val name#tag  last 10 matches    ,val profile name#tag  rank, win rate, KDA    ,val match name#tag  last match scoreboard\n,dl name  last 10 Deadlock matches    ,dl profile name  rank, win rate, heroes    ,dl match name  both teams (Steam name, ID or profile link)\n,roblox name    ,music song (none: random)\nThe same with / in any chat, with clip names suggested as you type. Clips over Discord's limit are shrunk first.", 10);
+            Row(u, x, ry, w, L"Commands", L",p name  post a clip (no name: your newest)    ,list words  find clips, then ,p 2    ,game name    ,cmds\n,val name#tag  last 10 matches    ,val profile name#tag  rank, win rate, KDA    ,val match name#tag  last match scoreboard\n,dl name  last 10 Deadlock matches    ,dl profile name  rank, win rate, heroes    ,dl match name  both teams (Steam name, ID or profile link)\n,ow name#1234  Overwatch ranks, win rate, KDA    ,ow comp name#1234  competitive only    ,ow heroes name#1234  most played (BattleTag or Steam name)\n,roblox name    ,music song (none: random)\nThe same with / in any chat, with clip names suggested as you type. Clips over Discord's limit are shrunk first.", 10);
         });
     }
 
