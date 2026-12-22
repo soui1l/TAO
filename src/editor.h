@@ -56,11 +56,13 @@ public:
     void Play();
     void Pause();
     bool Playing() const { return playing_; }
+    bool Running() const { return run_; }     // false after Close
     void Seek(double t);
     double Time() const;
     // Latest decoded frames (a = main segment, b = crossfade partner); true if they changed since the last call.
     bool Take(std::vector<uint8_t>* a, int* aw, int* ah, std::vector<uint8_t>* b, int* bw, int* bh);
     void Close();
+    inline static std::atomic<int> frames{0};   // shown so far by any player (the memory test checks playback keeps up)
     std::function<void()> on_frame;   // called from the decode thread when a new frame is ready (UI redraw)
 private:
     void VideoLoop();
@@ -102,7 +104,8 @@ ExportSettings CompressSettings(double dur, int cw, int ch, double fps, double s
 std::vector<std::shared_ptr<ExportJob>> ExportJobs();
 // Audio peaks of a file for the timeline (one value per 10 ms, 0..1), computed once in the background; empty until ready.
 std::shared_ptr<const std::vector<float>> Waveform(const std::wstring& path);
-// Timeline filmstrip: small BGRA frames spread evenly over the clip (empty = that frame failed). nullptr until decoded.
+// Timeline filmstrip: small BGRA frames spread evenly over the clip (empty = that frame failed). nullptr until decoded, which a
+// paused Player that has the clip in its project does.
 struct Film { int w = 0, h = 0; std::vector<std::vector<uint8_t>> frames; };
 std::shared_ptr<const Film> Filmstrip(const std::wstring& path, double duration);
 // Save/load a project next to the app's data (keyed by the first clip), so edits survive closing TAO.

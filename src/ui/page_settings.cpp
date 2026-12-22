@@ -113,9 +113,9 @@ void Recording(Ctx& c) {
     y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
         int pi = 4;
         for (int i = 0; i < 5; i++) if (d.preset == kPresets[i].key) pi = i;
-        Rect r = Row(u, x, ry, w, L"Quality preset", kPresets[pi].help, 560);
+        Rect r = Row(u, x, ry, w, L"Quality preset", kPresets[pi].help, 300);
         std::vector<std::wstring> names; for (auto& p : kPresets) names.push_back(p.name);
-        if (!dry && u.Segmented(Ui::Id(L"r-preset"), r, names, &pi)) {
+        if (!dry && u.Dropdown(Ui::Id(L"r-preset"), r, names, &pi)) {
             d.preset = kPresets[pi].key;
             if (kPresets[pi].h >= 0) {
                 d.height = kPresets[pi].h; d.width = d.height ? d.height * 16 / 9 : 0; d.fps = kPresets[pi].fps;
@@ -161,15 +161,15 @@ void Recording(Ctx& c) {
         Divider(u, x, ry, w);
         r = Row(u, x, ry, w, L"Codec", L"H.264 plays everywhere. HEVC is the same quality at ~60% of the size. AV1 is smaller still but needs a recent GPU (NVIDIA RTX 40, AMD RX 7000, Intel Arc) and newer players.", 300);
         int ci = d.codec == L"hevc" ? 1 : d.codec == L"av1" ? 2 : 0;
-        if (!dry && u.Segmented(Ui::Id(L"r-codec"), r, {L"H.264", L"HEVC", L"AV1"}, &ci)) { d.codec = ci == 1 ? L"hevc" : ci == 2 ? L"av1" : L"h264"; Commit(c); }
+        if (!dry && u.Dropdown(Ui::Id(L"r-codec"), r, {L"H.264", L"HEVC", L"AV1"}, &ci)) { d.codec = ci == 1 ? L"hevc" : ci == 2 ? L"av1" : L"h264"; Commit(c); }
         Divider(u, x, ry, w);
         r = Row(u, x, ry, w, L"Encoder", L"Automatic uses the graphics card that drives the recorded display (NVIDIA NVENC, AMD AMF or Intel Quick Sync) and falls back to the CPU if it has none.", 300);
         int ei = d.encoder == L"software" ? 1 : 0;
-        if (!dry && u.Segmented(Ui::Id(L"r-enc"), r, {L"Automatic (GPU)", L"CPU (software)"}, &ei)) { d.encoder = ei ? L"software" : L"auto"; Commit(c); }
+        if (!dry && u.Dropdown(Ui::Id(L"r-enc"), r, {L"Automatic (GPU)", L"CPU (software)"}, &ei)) { d.encoder = ei ? L"software" : L"auto"; Commit(c); }
         Divider(u, x, ry, w);
         r = Row(u, x, ry, w, L"Rate control", L"Constant keeps the bitrate steady (predictable memory use). Variable lets fast scenes use up to 1.5x for better quality.", 300);
         int rc = d.rate == L"vbr" ? 1 : 0;
-        if (!dry && u.Segmented(Ui::Id(L"r-rc"), r, {L"Constant (CBR)", L"Variable (VBR)"}, &rc)) { d.rate = rc ? L"vbr" : L"cbr"; Commit(c); }
+        if (!dry && u.Dropdown(Ui::Id(L"r-rc"), r, {L"Constant (CBR)", L"Variable (VBR)"}, &rc)) { d.rate = rc ? L"vbr" : L"cbr"; Commit(c); }
         Divider(u, x, ry, w);
         r = Row(u, x, ry, w, L"Keyframe interval", L"A saved clip starts on a keyframe, so it can begin up to this much earlier than asked. 1 second is best for clipping.", 300);
         int ki = std::clamp(d.keyframe_sec, 1, 5) - 1;
@@ -332,11 +332,11 @@ void Audio(Ctx& c) {
         Rect r = Row(u, x, ry, w, L"Audio bitrate", L"AAC. 160 kbps is transparent for game audio.", 300);
         int bi = d.audio_kbps >= 192 ? 3 : d.audio_kbps >= 160 ? 2 : d.audio_kbps >= 128 ? 1 : 0;
         static const int kAk[] = {96, 128, 160, 192};
-        if (!dry && u.Segmented(Ui::Id(L"a-kbps"), r, {L"96", L"128", L"160", L"192"}, &bi)) { d.audio_kbps = kAk[bi]; Commit(c); }
+        if (!dry && u.Dropdown(Ui::Id(L"a-kbps"), r, {L"96 kbps", L"128 kbps", L"160 kbps", L"192 kbps"}, &bi)) { d.audio_kbps = kAk[bi]; Commit(c); }
         Divider(u, x, ry, w);
         r = Row(u, x, ry, w, L"Sample rate", L"48 kHz matches video standards; 44.1 kHz matches music files.", 300);
         int si = d.sample_rate == 44100 ? 0 : 1;
-        if (!dry && u.Segmented(Ui::Id(L"a-rate"), r, {L"44.1 kHz", L"48 kHz"}, &si)) { d.sample_rate = si ? 48000 : 44100; Commit(c); }
+        if (!dry && u.Dropdown(Ui::Id(L"a-rate"), r, {L"44.1 kHz", L"48 kHz"}, &si)) { d.sample_rate = si ? 48000 : 44100; Commit(c); }
         Divider(u, x, ry, w);
         r = Row(u, x, ry, w, L"Audio sync", L"If voices are early or late compared to the picture, shift audio here (+ = later).", 320);
         if (!dry) {
@@ -366,7 +366,7 @@ void SettingsOwnerPreview(bool on) { g_owner_preview = on; }
 void SettingsPage(Ctx& pc) {
     Ui& u = pc.u; App& a = pc.a; Settings& d = pc.d;
     const float list_w = 212;
-    TitleText(u, {pc.r.x + 24, pc.r.y + 20, list_w - 24, 46}, L"Settings", kTitle, u.th.text, Ui::Id(L"settings-title"));
+    TitleText(u, {pc.r.x + (a.s.ui_theme == 0 ? 34 : 24), pc.r.y + 20, list_w - 24, 46}, L"Settings", kTitle, u.th.text, Ui::Id(L"settings-title"));
     float bar = -1;
     for (int i = 0; i < kTabCount; i++) {   // numbered tabs; an accent bar slides to the open one
         Rect r{pc.r.x + 14, pc.r.y + 84 + i * 40.f, list_w - 18, 36};
@@ -461,7 +461,7 @@ void SettingsPage(Ctx& pc) {
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Screenshot format", L"PNG is lossless (bigger). JPEG is smaller and fine for sharing.", 200);
             int fi = d.shot_format == L"jpg" ? 1 : 0;
-            if (!dry && u.Segmented(Ui::Id(L"s-shotfmt"), r, {L"PNG", L"JPEG"}, &fi)) { d.shot_format = fi ? L"jpg" : L"png"; Commit(c); }
+            if (!dry && u.Dropdown(Ui::Id(L"s-shotfmt"), r, {L"PNG", L"JPEG"}, &fi)) { d.shot_format = fi ? L"jpg" : L"png"; Commit(c); }
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Copy screenshots to the clipboard", L"Paste straight into Discord or a chat after pressing " + a.s.Hotkey(L"screenshot") + L".", 60);
             if (!dry) { bool v = d.shot_clipboard; if (u.Toggle(Ui::Id(L"s-shotclip"), r, &v)) { d.shot_clipboard = v; Commit(c); } }
@@ -486,7 +486,7 @@ void SettingsPage(Ctx& pc) {
         y = Section(u, x, y, w, L"Keyboard & mouse in clips", L"Drawn into your clips and recordings only, never on your screen.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             InputStyle& in = d.input;
-            Rect r = Row(u, x, ry, w, L"Keyboard", L"1-4, Tab, Q W E R, Shift, A S D F, Ctrl, Alt and Space.", 60);
+            Rect r = Row(u, x, ry, w, L"Keyboard", L"The left side: Esc and 1-5, Tab, Caps Lock, Shift, Ctrl, Alt, Space and the letters up to T, G and B.", 60);
             if (!dry) { bool v = in.keys; if (u.Toggle(Ui::Id(L"i-keys"), r, &v)) { in.keys = v; Commit(c); } }
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Mouse", L"Left, right, wheel and the two side buttons.", 60);
@@ -497,7 +497,7 @@ void SettingsPage(Ctx& pc) {
             float ps = std::min(1.f, std::min(440.f, w - 80) / pw);   // big sizes shrink to fit here
             r = Row(u, x, ry, w, L"Preview", L"Press the keys or click to try it.", pw * ps + 24, ph * ps + 44);
             if (!dry) {
-                u.Gradient(r, Hex(0x35577A), Hex(0x7A5A35), 10);   // stands in for game footage, to show the background's opacity
+                u.Gradient(r, Hex(0x35577A), Hex(0x7A5A35), 10);   // stands in for game footage
                 DrawInputPanel(u.Dc(), u.Dw(), r.x + 12, r.y + 12, ps, in, InputHeld());
                 u.RequestFrame(33);
             }
@@ -508,9 +508,9 @@ void SettingsPage(Ctx& pc) {
             r = Row(u, x, ry, w, L"Size", L"", 300);
             if (!dry) { float v = (float)in.scale; if (u.Slider(Ui::Id(L"i-size"), {r.x, r.y, 240, r.h}, &v, 50, 200, 5)) { in.scale = (int)v; Commit(c); }
                         u.Text({r.x + 246, r.y, 54, r.h}, std::to_wstring(in.scale) + L"%", kSmallBold, u.th.text, kRight); }
-            struct Cr { const wchar_t* n; const wchar_t* help; std::wstring* v; int* op; } crs[] = {
-                {L"Keys", L"", &in.key, nullptr}, {L"Pressed", L"Keys and mouse buttons while held.", &in.press, nullptr},
-                {L"Letters", L"", &in.text, nullptr}, {L"Background", L"Opacity too: 0% shows only the keys.", &in.bg, &in.bg_op}};
+            struct Cr { const wchar_t* n; const wchar_t* help; std::wstring* v; } crs[] = {
+                {L"Keys", L"The mouse too.", &in.key}, {L"Pressed", L"Keys and mouse buttons while held.", &in.press},
+                {L"Letters and outlines", L"", &in.text}};
             for (auto& cr : crs) {   // a chip with the colour; click it for the picker
                 Divider(u, x, ry, w);
                 r = Row(u, x, ry, w, cr.n, cr.help, 200);
@@ -522,8 +522,8 @@ void SettingsPage(Ctx& pc) {
                 Rect sw{chip.x + 9, chip.y + (chip.h - 22) / 2, 22, 22};
                 u.Fill(sw, Hex(wcstoul(cr.v->c_str(), nullptr, 16)), 6);
                 u.Stroke(sw, u.th.line, 6, 1);
-                u.Text({chip.x + 42, chip.y, chip.w - 50, chip.h}, L"#" + *cr.v + (cr.op ? L"  " + std::to_wstring(*cr.op) + L"%" : L""), kBody, u.th.text);
-                if (hv && u.pressed) ColorPickerOpen(u, cr.v, cr.op);
+                u.Text({chip.x + 42, chip.y, chip.w - 50, chip.h}, L"#" + *cr.v, kBody, u.th.text);
+                if (hv && u.pressed) ColorPickerOpen(u, cr.v);
             }
         });
 
@@ -557,7 +557,7 @@ void SettingsPage(Ctx& pc) {
     }
 
     if (Show(6)) {
-        y = Top(L"Privacy", a.s.bot_token.empty() && a.s.relay ? L"tone deaf has no account or telemetry. \"Post my clips with the tone deaf bot\" is on (Settings > Discord): while tone deaf runs it keeps a connection to ntfy.sh to hear your /p, and uploads the clip you ask for to Discord."
+        y = Top(L"Privacy", a.s.bot_token.empty() && a.s.relay ? L"tone deaf has no account or telemetry. \"Post my clips with the tone deaf bot\" is on (Settings > Discord): while tone deaf runs it keeps a connection to ntfy.sh to hear your /link, and uploads the clip you ask for to Discord."
                               : a.s.bot_token.empty() ? L"tone deaf never uploads anything and has no account or telemetry. Everything stays on this PC. (Your Discord status is set through the Discord app: Settings > Discord.)"
                               : L"tone deaf has no account or telemetry and uploads nothing by itself. The only exception is the clip bot (Settings > Discord): while it's on, it posts the clips you ask for to Discord. Your Discord status goes through the Discord app on this PC.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
@@ -576,8 +576,8 @@ void SettingsPage(Ctx& pc) {
     if (Show(7)) {
         y = Top(L"Appearance", L"Colour, type, motion and layout. Every change applies at once.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
-            Rect r = Row(u, x, ry, w, L"ASCII theme", L"The startup animation, the colours, the icons and how titles move. Custom: your own accent and background.", 400);
-            if (!dry && u.Segmented(Ui::Id(L"s-theme"), r, {L"Flowers", L"Koi", L"Eye", L"Custom"}, &d.ui_theme)) Commit(c);
+            Rect r = Row(u, x, ry, w, L"ASCII theme", L"The startup animation, the colours, the icons and how titles move. Custom: your own accent and background.", 220);
+            if (!dry && u.Dropdown(Ui::Id(L"s-theme"), r, {L"Flowers", L"Koi", L"Eye", L"Custom"}, &d.ui_theme)) Commit(c);
             if (d.ui_theme == 3) {   // the ASCII themes set these themselves
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Accent color", L"One colour for buttons, the page bar and highlights. + picks any colour.", 380);
@@ -590,22 +590,22 @@ void SettingsPage(Ctx& pc) {
                     if (i < 8) u.Fill(hv ? sw.Inset(-2) : sw, Hex(wcstoul(cols[i], nullptr, 16)), 7);
                     else { u.Stroke(sw, hv ? u.th.text : u.th.line, 7); u.Icon(sw, icon::Add, u.th.sub, kIconSmall); if (hv) u.Tooltip(L"Any colour"); }
                     if (on) u.Stroke(sw.Inset(-4), u.th.text, 9, 1.5f);
-                    if (hv && u.pressed) { if (i < 8) { d.accent = cols[i]; Commit(c); } else ColorPickerOpen(u, &d.accent, nullptr); }
+                    if (hv && u.pressed) { if (i < 8) { d.accent = cols[i]; Commit(c); } else ColorPickerOpen(u, &d.accent); }
                 }
             }
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Tone", L"The base colour of the window.", 330);
-            if (!dry && u.Segmented(Ui::Id(L"s-tone"), r, {L"Ink", L"Graphite", L"Midnight"}, &d.ui_tone)) Commit(c);
+            r = Row(u, x, ry, w, L"Tone", L"The base colour of the window.", 220);
+            if (!dry && u.Dropdown(Ui::Id(L"s-tone"), r, {L"Ink", L"Graphite", L"Midnight"}, &d.ui_tone)) Commit(c);
             }
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Headings", L"The typeface of page titles and big numbers.", 330);
-            if (!dry && u.Segmented(Ui::Id(L"s-font"), r, {L"Condensed", L"Grotesk", L"Mono"}, &d.ui_font)) Commit(c);
+            r = Row(u, x, ry, w, L"Headings", L"The typeface of page titles and big numbers.", 220);
+            if (!dry && u.Dropdown(Ui::Id(L"s-font"), r, {L"Condensed", L"Grotesk", L"Mono"}, &d.ui_font)) Commit(c);
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Corners", L"", 220);
-            if (!dry && u.Segmented(Ui::Id(L"s-round"), r, {L"Sharp", L"Soft"}, &d.ui_round)) Commit(c);
+            if (!dry && u.Dropdown(Ui::Id(L"s-round"), r, {L"Sharp", L"Soft"}, &d.ui_round)) Commit(c);
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Motion", L"Page transitions, the breathing record light, the moving ASCII. Calm moves less, Off keeps everything still. Nothing moves while a game is in front.", 330);
-            if (!dry) { int mo = 2 - d.ui_motion; if (u.Segmented(Ui::Id(L"s-motion"), r, {L"Full", L"Calm", L"Off"}, &mo)) { d.ui_motion = 2 - mo; Commit(c); } }
+            r = Row(u, x, ry, w, L"Motion", L"Page transitions, the breathing record light, the moving ASCII. Calm moves less, Off keeps everything still. Nothing moves while a game is in front.", 220);
+            if (!dry) { int mo = 2 - d.ui_motion; if (u.Dropdown(Ui::Id(L"s-motion"), r, {L"Full", L"Calm", L"Off"}, &mo)) { d.ui_motion = 2 - mo; Commit(c); } }
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"ASCII background", L"A faint field of drifting characters behind the pages.", 60);
             if (!dry) { bool v = d.ui_ascii; if (u.Toggle(Ui::Id(L"s-ascii"), r, &v)) { d.ui_ascii = v; Commit(c); } }
@@ -626,16 +626,16 @@ void SettingsPage(Ctx& pc) {
                 if (!d.home_banner.empty() && u.Button(Ui::Id(L"s-banner-x"), {r.x + 180, r.y, 120, r.h}, L"Remove")) { d.home_banner.clear(); Commit(c); }
             }
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Top bar", L"", 340);
-            if (!dry && u.Segmented(Ui::Id(L"s-top"), r, {L"Pill", L"Cat", L"Full bar"}, &d.top_style)) Commit(c);
+            r = Row(u, x, ry, w, L"Top bar", L"", 220);
+            if (!dry && u.Dropdown(Ui::Id(L"s-top"), r, {L"Pill", L"Cat", L"Full bar"}, &d.top_style)) Commit(c);
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Cat on the clips", L"On Home's recent clips.", 340);
-            if (!dry && u.Segmented(Ui::Id(L"s-hcat"), r, {L"Off", L"Black cat", L"Drawn cat"}, &d.home_cat)) Commit(c);
+            r = Row(u, x, ry, w, L"Cat on the clips", L"On Home's recent clips.", 220);
+            if (!dry && u.Dropdown(Ui::Id(L"s-hcat"), r, {L"Off", L"Black cat", L"Drawn cat"}, &d.home_cat)) Commit(c);
             if (d.ui_theme == 3) {
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Background", L"", 300);
+            r = Row(u, x, ry, w, L"Background", L"", 220);
             int bg = d.bg_picture ? 2 : d.bg_gradient ? 1 : 0;
-            if (!dry && u.Segmented(Ui::Id(L"s-bg"), r, {L"Solid", L"Gradient", L"Picture"}, &bg)) { d.bg_gradient = bg == 1; d.bg_picture = bg == 2; Commit(c); }
+            if (!dry && u.Dropdown(Ui::Id(L"s-bg"), r, {L"Solid", L"Gradient", L"Picture"}, &bg)) { d.bg_gradient = bg == 1; d.bg_picture = bg == 2; Commit(c); }
             if (d.bg_picture) {
                 Divider(u, x, ry, w);
                 r = Row(u, x, ry, w, L"Background picture", d.bg_image.empty() ? L"A PNG or JPG behind the whole app, soft like frosted glass." : d.bg_image.substr(d.bg_image.find_last_of(L'\\') + 1), 300);
@@ -738,14 +738,14 @@ void SettingsPage(Ctx& pc) {
             }
             }
         });
-        if (!bot) y = Section(u, x, y + 14, w, L"Post clips in Discord", L"Use the tone deaf bot: /p clip name posts one of the clips on this PC, only when you ask. Also /list and /game.");
+        if (!bot) y = Section(u, x, y + 14, w, L"Post clips in Discord", L"Use the tone deaf bot: /link clip name posts one of the clips on this PC, only when you ask. Also /list and /game.");
         if (!bot) y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
-            Rect r = Row(u, x, ry, w, L"Post my clips with the tone deaf bot", d.relay ? L"On: while tone deaf runs, it waits for your /p (through ntfy.sh) and uploads the clip you ask for to Discord."
+            Rect r = Row(u, x, ry, w, L"Post my clips with the tone deaf bot", d.relay ? L"On: while tone deaf runs, it waits for your /link (through ntfy.sh) and uploads the clip you ask for to Discord."
                                                                                       : L"Off. Turn it on, then type /link in Discord with the code that appears below.", 60);
             if (!dry) { bool v = d.relay; if (u.Toggle(Ui::Id(L"relay-on"), r, &v)) { d.relay = v; if (v && !BotLinkCodeOk(d.relay_code)) d.relay_code = BotNewLinkCode(); Commit(c); } }
             if (!d.relay) return;
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Link code", L"In Discord, type /link and paste it (once). Keep it to yourself: it's how the bot finds this PC. New code: link again.\n" + d.relay_code, 250);
+            r = Row(u, x, ry, w, L"Link code", L"In Discord, type /link and paste it. You only do that once: after that, /link and a clip name posts the clip. Keep the code to yourself. New code: link again.\n" + d.relay_code, 250);
             if (!dry && u.Button(Ui::Id(L"relay-copy"), {r.x, r.y, 132, r.h}, L"Copy code")) { CopyText(u.Hwnd(), d.relay_code); u.Toast(L"Link code copied: paste it in /link"); }
             if (!dry && u.Button(Ui::Id(L"relay-new"), {r.x + 140, r.y, 110, r.h}, L"New code")) { d.relay_code = BotNewLinkCode(); Commit(c); }
         });

@@ -12,14 +12,16 @@
 namespace {
 struct Key { const wchar_t* label; float x, y, w; int vk; };   // position/width in key units
 const Key kKeys[] = {
-    {L"1", 1, 0, 1, '1'}, {L"2", 2, 0, 1, '2'}, {L"3", 3, 0, 1, '3'}, {L"4", 4, 0, 1, '4'},
-    {L"TAB", 0, 1, 1.5f, VK_TAB}, {L"Q", 1.5f, 1, 1, 'Q'}, {L"W", 2.5f, 1, 1, 'W'}, {L"E", 3.5f, 1, 1, 'E'}, {L"R", 4.5f, 1, 1, 'R'},
-    {L"SHIFT", 0, 2, 1.75f, VK_SHIFT}, {L"A", 1.75f, 2, 1, 'A'}, {L"S", 2.75f, 2, 1, 'S'}, {L"D", 3.75f, 2, 1, 'D'}, {L"F", 4.75f, 2, 1, 'F'},
-    {L"CTRL", 0, 3, 1.5f, VK_CONTROL}, {L"ALT", 1.5f, 3, 1.25f, VK_MENU}, {L"SPACE", 2.75f, 3, 3, VK_SPACE},
+    {L"Esc", 0, 0, 1, VK_ESCAPE}, {L"1", 1, 0, 1, '1'}, {L"2", 2, 0, 1, '2'}, {L"3", 3, 0, 1, '3'}, {L"4", 4, 0, 1, '4'}, {L"5", 5, 0, 1, '5'},
+    {L"\u21E5", 0, 1, 1.45f, VK_TAB}, {L"Q", 1.45f, 1, 1, 'Q'}, {L"W", 2.45f, 1, 1, 'W'}, {L"E", 3.45f, 1, 1, 'E'}, {L"R", 4.45f, 1, 1, 'R'}, {L"T", 5.45f, 1, 1, 'T'},
+    {L"\U0001F512", 0, 2, 1.8f, VK_CAPITAL}, {L"A", 1.8f, 2, 1, 'A'}, {L"S", 2.8f, 2, 1, 'S'}, {L"D", 3.8f, 2, 1, 'D'}, {L"F", 4.8f, 2, 1, 'F'}, {L"G", 5.8f, 2, 1, 'G'},
+    {L"\u2B06", 0, 3, 2.15f, VK_SHIFT}, {L"Z", 2.15f, 3, 1, 'Z'}, {L"X", 3.15f, 3, 1, 'X'}, {L"C", 4.15f, 3, 1, 'C'}, {L"V", 5.15f, 3, 1, 'V'}, {L"B", 6.15f, 3, 1, 'B'},
+    {L"\u2303", 0, 4, 1.8f, VK_CONTROL}, {L"\u2325", 1.8f, 4, 1.2f, VK_MENU}, {L"", 3, 4, 3.95f, VK_SPACE},
 };
 constexpr int kNumKeys = sizeof(kKeys) / sizeof(kKeys[0]);
 const int kMouse[] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2};   // bits kNumKeys.. (physical buttons)
-constexpr float kU = 36, kGap = 4, kPad = 10, kKbW = 5.75f * kU - kGap, kMouseW = 2.4f * kU, kH = 4 * kU - kGap;  // DIPs at 1080p
+static_assert(kNumKeys + 5 <= 32, "InputHeld() has one bit for each");
+constexpr float kU = 36, kGap = 4.5f, kKbW = 7.15f * kU - kGap, kMouseW = 2.8f * kU, kSep = 16, kH = 5 * kU - kGap;  // DIPs at 1080p
 
 D2D1_COLOR_F Col(const std::wstring& hex, float a = 1) {
     uint32_t v = wcstoul(hex.c_str(), nullptr, 16);
@@ -49,53 +51,76 @@ uint32_t InputHeld() {
 
 void InputPanelSize(const InputStyle& st, float s, float* w, float* h) {
     float k = s * st.scale / 100.f;
-    float cw = (st.keys ? kKbW : 0) + (st.mouse ? kMouseW : 0) + (st.keys && st.mouse ? 12 : 0);
-    *w = st.On() ? (cw + 2 * kPad) * k : 0;
-    *h = st.On() ? (kH + 2 * kPad) * k : 0;
+    *w = ((st.keys ? kKbW : 0) + (st.mouse ? kMouseW : 0) + (st.keys && st.mouse ? kSep : 0)) * k;
+    *h = st.On() ? kH * k : 0;
 }
 
+// Solid outlined keys and mouse with nothing behind them: the game shows between the keys.
 void DrawInputPanel(ID2D1DeviceContext* dc, IDWriteFactory* dw, float x, float y, float s, const InputStyle& st, uint32_t held) {
     if (!st.On()) return;
-    float k = s * st.scale / 100.f, w, h;
-    InputPanelSize(st, s, &w, &h);
-    D2D1_COLOR_F key = Col(st.key), press = Col(st.press), text = Col(st.text);
+    float k = s * st.scale / 100.f, u = kU * k, g = kGap * k, lw = 0.05f * u;
+    D2D1_COLOR_F key = Col(st.key), press = Col(st.press), text = Col(st.text), line = Mix(key, text, 0.82f);
     D2D1_COLOR_F ptext = Lum(press) > 0.6f && Lum(text) > 0.6f ? D2D1_COLOR_F{0.08f, 0.08f, 0.09f, 1} : text;  // readable on light presses
     ComPtr<ID2D1SolidColorBrush> b;
-    if (FAILED(dc->CreateSolidColorBrush(Col(st.bg, st.bg_op / 100.f), &b))) return;
-    if (st.bg_op > 0) dc->FillRoundedRectangle({{x, y, x + w, y + h}, 12 * k, 12 * k}, b.Get());
-    float ox = x + kPad * k, oy = y + kPad * k, u = kU * k, g = kGap * k;
+    if (FAILED(dc->CreateSolidColorBrush(key, &b))) return;
+    auto box = [&](D2D1_RECT_F r, float rad, D2D1_COLOR_F fill) {   // filled, with its outline inside r
+        D2D1_ROUNDED_RECT q{{r.left + lw / 2, r.top + lw / 2, r.right - lw / 2, r.bottom - lw / 2}, rad, rad};
+        b->SetColor(fill); dc->FillRoundedRectangle(q, b.Get());
+        b->SetColor(line); dc->DrawRoundedRectangle(q, b.Get(), lw);
+    };
     if (st.keys) {
-        ComPtr<IDWriteTextFormat> tf;
-        dw->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 0.3f * u, L"", &tf);
-        if (tf) { tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER); tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); }
+        ComPtr<IDWriteTextFormat> letters, icons;
+        auto font = [&](const wchar_t* name, DWRITE_FONT_WEIGHT wt, float size, ComPtr<IDWriteTextFormat>& tf) {
+            if (FAILED(dw->CreateTextFormat(name, nullptr, wt, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * u, L"", &tf))) return;
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER); tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        };
+        font(L"Segoe UI", DWRITE_FONT_WEIGHT_BOLD, 0.34f, letters);
+        font(L"Segoe UI Symbol", DWRITE_FONT_WEIGHT_BOLD, 0.5f, icons);
         for (int i = 0; i < kNumKeys; i++) {
             const Key& kk = kKeys[i];
             bool on = held >> i & 1;
-            D2D1_RECT_F r{ox + kk.x * u, oy + kk.y * u, ox + (kk.x + kk.w) * u - g, oy + (kk.y + 1) * u - g};
-            b->SetColor(on ? press : key);
-            dc->FillRoundedRectangle({r, 0.16f * u, 0.16f * u}, b.Get());
+            D2D1_RECT_F r{x + kk.x * u, y + kk.y * u, x + (kk.x + kk.w) * u - g, y + (kk.y + 1) * u - g};
+            box(r, 0.12f * u, on ? press : key);
             b->SetColor(on ? ptext : text);
-            if (tf) dc->DrawText(kk.label, (UINT32)wcslen(kk.label), tf.Get(), r, b.Get());
+            auto* tf = (kk.label[0] > 127 ? icons : letters).Get();
+            if (tf) dc->DrawText(kk.label, (UINT32)wcslen(kk.label), tf, r, b.Get());
         }
-        ox += kKbW * k + 12 * k;
+        x += (kKbW + kSep) * k;
     }
-    if (st.mouse) {
-        float mw = kMouseW * k, mh = kH * k, bh = mh * 0.42f, ww = 0.34f * u, cx = ox + mw / 2;
-        ComPtr<ID2D1Factory> f; dc->GetFactory(&f);
-        ComPtr<ID2D1RoundedRectangleGeometry> body;
-        if (FAILED(f->CreateRoundedRectangleGeometry({{ox, oy, ox + mw, oy + mh}, mw * 0.45f, mw * 0.45f}, &body))) return;
-        auto part = [&](D2D1_RECT_F r, D2D1_COLOR_F c) { b->SetColor(c); dc->FillRectangle(r, b.Get()); };
+    if (st.mouse) {   // drawn in half-widths of the body: x -1..1 from its middle, y 0..3.2 from its top
+        const float a = 1.3f * u, cx = x + kMouseW * k - a - lw / 2, top = y + (kH * k - 3.2f * a) / 2;
         auto bit = [&](int i) { return (held >> (kNumKeys + i) & 1) != 0; };
-        D2D1_COLOR_F side = Mix(key, text, 0.25f);
-        dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), body.Get()), nullptr);   // buttons follow the body's curve
-        part({ox, oy, cx - ww / 2 - g, oy + bh}, bit(0) ? press : key);                     // left button
-        part({cx + ww / 2 + g, oy, ox + mw, oy + bh}, bit(1) ? press : key);                // right button
-        part({ox, oy + bh + g, ox + mw, oy + mh}, key);                                     // palm
-        part({ox + 0.14f * u, oy + bh + g + 0.25f * u, ox + 0.34f * u, oy + bh + g + 0.7f * u}, bit(4) ? press : side);   // forward
-        part({ox + 0.14f * u, oy + bh + g + 0.85f * u, ox + 0.34f * u, oy + bh + g + 1.3f * u}, bit(3) ? press : side);   // back
+        ComPtr<ID2D1Factory> f; dc->GetFactory(&f);
+        struct Pt { float x, y; };
+        auto shape = [&](Pt from, std::initializer_list<Pt> curves) {   // a closed outline of beziers (three points each)
+            ComPtr<ID2D1PathGeometry> geo; ComPtr<ID2D1GeometrySink> sink;
+            if (FAILED(f->CreatePathGeometry(&geo)) || FAILED(geo->Open(&sink))) return ComPtr<ID2D1PathGeometry>();
+            auto P = [&](Pt p) { return D2D1::Point2F(cx + p.x * a, top + p.y * a); };
+            sink->BeginFigure(P(from), D2D1_FIGURE_BEGIN_FILLED);
+            for (auto p = curves.begin(); p != curves.end(); p += 3) sink->AddBezier({P(p[0]), P(p[1]), P(p[2])});
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            return SUCCEEDED(sink->Close()) ? geo : ComPtr<ID2D1PathGeometry>();
+        };
+        auto part = [&](float l, float t, float r, float bt, float rad, D2D1_COLOR_F fill) { box({cx + l * a, top + t * a, cx + r * a, top + bt * a}, rad * a, fill); };
+        auto body = shape({0, 0}, {{.58f, 0}, {.88f, .14f}, {.92f, .72f}, {.94f, 1.02f}, {.92f, 1.32f}, {.94f, 1.68f}, {1, 2.66f}, {.66f, 3.2f}, {0, 3.2f},
+                                   {-.66f, 3.2f}, {-1, 2.66f}, {-.94f, 1.68f}, {-.92f, 1.32f}, {-.94f, 1.02f}, {-.92f, .72f}, {-.88f, .14f}, {-.58f, 0}, {0, 0}});
+        if (!body) return;
+        b->SetColor(key); dc->FillGeometry(body.Get(), b.Get());
+        dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), body.Get()), nullptr);   // the buttons follow the body's curve
+        for (int i = 0; i < 2; i++) {
+            float m = i ? 1.f : -1.f;   // left, right: down to a seam that curves up towards the side
+            auto btn = shape({0, -.2f}, {{0, -.2f}, {0, 1.36f}, {0, 1.36f}, {m * .4f, 1.36f}, {m * .75f, 1.30f}, {m * 1.2f, 1.12f}, {m * 1.2f, 1.12f}, {m * 1.2f, -.2f}, {m * 1.2f, -.2f}});
+            if (!btn) continue;
+            b->SetColor(bit(i) ? press : key); dc->FillGeometry(btn.Get(), b.Get());
+            b->SetColor(line); dc->DrawGeometry(btn.Get(), b.Get(), lw);
+        }
         dc->PopLayer();
-        b->SetColor(bit(2) ? press : side);                                                 // wheel
-        dc->FillRoundedRectangle({{cx - ww / 2, oy + 0.3f * u, cx + ww / 2, oy + bh - 0.3f * u}, ww / 2, ww / 2}, b.Get());
+        b->SetColor(line); dc->DrawGeometry(body.Get(), b.Get(), lw);
+        part(-1.07f, 1.27f, -.79f, 1.70f, .08f, bit(4) ? press : key);   // forward and back, over the body's edge
+        part(-1.07f, 1.75f, -.79f, 2.18f, .08f, bit(3) ? press : key);
+        part(-.15f, .34f, .15f, 1.02f, .15f, bit(2) ? press : key);      // wheel, with its ridges
+        b->SetColor(line);
+        for (int i = 0; i < 3; i++) dc->DrawLine({cx - .06f * a, top + (.56f + i * .12f) * a}, {cx + .06f * a, top + (.56f + i * .12f) * a}, b.Get(), lw * 0.8f);
     }
 }
 

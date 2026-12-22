@@ -106,8 +106,8 @@ struct GameProfile {
 // Keyboard + mouse drawn into the recorded video, never on screen (src/inputviz.cpp; Settings > Overlay).
 struct InputStyle {
     bool keys = false, mouse = false;
-    int pos = 2, scale = 100, bg_op = 40;   // pos: 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right; scale/bg_op in %
-    std::wstring key = L"3A3A40", press = L"C8D46A", text = L"FFFFFF", bg = L"000000";   // RRGGBB
+    int pos = 2, scale = 100;   // pos: 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right; scale in %
+    std::wstring key = L"111318", press = L"2F50D8", text = L"FFFFFF";   // RRGGBB; text also colours the outlines
     bool On() const { return keys || mouse; }
 };
 struct ID2D1DeviceContext; struct IDWriteFactory;
@@ -149,6 +149,7 @@ struct BotCmd { std::wstring name, arg; };
 bool BotParse(const std::wstring& text, BotCmd* out);       // ",p clutch" -> {p, clutch}
 int BotScore(const std::wstring& name, const std::wstring& query);   // 0 = no match, higher = better
 bool BotReadInteraction(const std::string& json, std::wstring* user, BotCmd* c);   // a / command's user and command
+std::string BotClipCard(const std::wstring& name, const std::wstring& game, double dur, int height, int fps, int64_t mtime);   // self-test: a clip post's parts, "flags|title|video|details"
 bool BotValId(const std::wstring& arg, std::wstring* name, std::wstring* tag, std::wstring* view);   // ,val [profile|match] "name#tag"
 std::wstring BotValLine(const std::string& match_json, const std::string& puuid);   // one Valorant match as one line
 bool BotDlId(const std::wstring& arg, std::wstring* who, std::wstring* view);       // ,dl [profile|match] "Steam name, ID or link"

@@ -675,7 +675,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     if (mode == L"--ui") return RunWindowProcess(app, inst, inst_name, argc, argv);
 
     if (shots) {  // render every page off-screen to PNGs (UI testing)
-        extern void RenderPageShots(const std::wstring& dir, const std::wstring& clip);
+        extern void RenderPageShots(const std::wstring& dir, const std::wstring& clip, const std::wstring& only, int theme);
         WNDCLASSW wc{}; wc.lpfnWndProc = AppProc; wc.hInstance = inst; wc.lpszClassName = L"TAO";
         RegisterClassW(&wc);
         app.hwnd = CreateWindowExW(0, L"TAO", L"TAO.shots", WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
@@ -702,7 +702,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             clip = std::wstring(tmp) + L"tao_uishots.mp4";   // a fresh clip of whatever TAO records, for the editor
             if (FAILED(SaveClip(clip, app.video.track, app.audio, 5))) clip.clear();
         }
-        RenderPageShots(argv[2], clip);
+        RenderPageShots(argv[2], clip, argc > 4 ? argv[4] : L"", argc > 5 ? _wtoi(argv[5]) : -1);
         if (!clip.empty() && !app.remote && argc <= 3) DeleteFileW(clip.c_str());   // only the clip it recorded itself
         app.StopEngine();
         Library::Get().Flush();

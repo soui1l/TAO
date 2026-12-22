@@ -1,5 +1,5 @@
 // Colour picker popover (Settings > Overlay > Keyboard & mouse colours), drawn by tao itself on the top layer:
-// saturation/brightness square, hue and opacity sliders, eyedropper (a frozen screenshot of every display), copy,
+// saturation/brightness square, hue slider, eyedropper (a frozen screenshot of every display), copy,
 // hex field, swatches. Clicking outside or Esc closes it. (Windows' ChooseColor dialog re-entered our frame loop.)
 #include "pages.h"
 #include <windowsx.h>
@@ -11,7 +11,6 @@ namespace {
 struct Picker {
     bool open = false, fresh = false;
     std::wstring* hex = nullptr;
-    int* opacity = nullptr;      // 0-100, or none
     float h = 0, s = 0, v = 0, x = 0, y = 0;
     std::wstring text;
 } g_pk;
@@ -110,9 +109,9 @@ void CopyText(HWND owner, const std::wstring& s) {
     CloseClipboard();
 }
 
-void ColorPickerOpen(Ui& u, std::wstring* hex, int* opacity) {
+void ColorPickerOpen(Ui& u, std::wstring* hex) {
     g_pk.open = g_pk.fresh = true;
-    g_pk.hex = hex; g_pk.opacity = opacity;
+    g_pk.hex = hex;
     ToHsv(Parse(*hex), &g_pk.h, &g_pk.s, &g_pk.v);
     g_pk.x = u.mx - 300; g_pk.y = u.my + 22;
     u.top_layer = 2; u.focus = 0;
@@ -133,7 +132,7 @@ bool ColorPicker(Ui& u) {
     if (g_dr.result == -3) u.RequestFrame(50);     // picking on screen: look for the result
 
     const float W = 340, pad = 16, sqh = 150, iw = W - 2 * pad;
-    float H = pad + sqh + 16 + 20 + (g_pk.opacity ? 26 : 0) + 18 + 40 + 14 + 24 + pad;
+    float H = pad + sqh + 16 + 20 + 18 + 40 + 14 + 24 + pad;
     if (g_pk.y + H > u.Height() - 8) g_pk.y = std::max(56.f, g_pk.y - H - 44);   // no room below the click: open above it
     Rect p{std::clamp(g_pk.x, 8.f, std::max(8.f, u.Width() - W - 8)), g_pk.y, W, H};
     int layer = u.layer;
@@ -178,42 +177,20 @@ bool ColorPicker(Ui& u) {
         CopyText(u.Hwnd(), L"#" + *g_pk.hex); u.Toast(L"Copied #" + *g_pk.hex);
     }
     y += 20;
-
-    // opacity (only the background has one)
-    if (g_pk.opacity) {
-        y += 6;
-        Rect ab{hb.x, y, hb.w, 12};
-        for (float cx = ab.x + 6; cx < ab.R() - 6; cx += 6)
-            for (int r = 0; r < 2; r++) u.Fill({cx, ab.y + r * 6.f, std::min(6.f, ab.R() - 6 - cx), 6}, Hex(((int)((cx - ab.x) / 6) + r) % 2 ? 0x3A3A40 : 0x24242A));
-        uint32_t c = FromHsv(g_pk.h, g_pk.s, g_pk.v);
-        u.Circle(ab.x + 6, ab.y + 6, 6, Hex(0x3A3A40)); u.Circle(ab.R() - 6, ab.y + 6, 6, Hex(c));
-        u.Gradient({ab.x + 6, ab.y, ab.w - 12, ab.h}, Hex(c, 0), Hex(c));
-        if (drag(Ui::Id(L"cp-a"), {ab.x - 6, ab.y - 8, ab.w + 12, ab.h + 16})) {
-            int o = (int)std::lround(std::clamp((u.mx - ab.x) / ab.w, 0.f, 1.f) * 100);
-            if (o != *g_pk.opacity) { *g_pk.opacity = o; changed = true; }
-        }
-        float ax = ab.x + *g_pk.opacity / 100.f * ab.w;
-        u.Circle(ax, ab.y + 6, 9, Hex(c)); u.Circle(ax, ab.y + 6, 9, Hex(0xFFFFFF), false, 2.5f);
-        y += 20;
-    }
     y += 18;
 
-    // HEX | code | opacity %
+    // HEX | code
     Rect row{x, y, iw, 40};
     u.Fill(row, Hex(0x1F1F24), 10);
     u.Stroke(row, u.th.line, 10, 1);
     u.Text({x + 14, y, 44, 40}, L"HEX", kSmallBold, u.th.sub);
     u.Line(x + 60, y + 8, x + 60, y + 32, u.th.line);
-    float tw = iw - 68 - (g_pk.opacity ? 82 : 6);
+    float tw = iw - 74;
     uint64_t tid = Ui::Id(L"cp-hex");
     if (u.focus != tid) g_pk.text = *g_pk.hex;
     if (u.TextInput(tid, {x + 64, y + 4, tw, 32}, &g_pk.text, L"RRGGBB", true)) {
         std::wstring t = g_pk.text; if (!t.empty() && t[0] == L'#') t.erase(0, 1);
         if (t.size() == 6 && t.find_first_not_of(L"0123456789abcdefABCDEF") == std::wstring::npos) set = Parse(t);
-    }
-    if (g_pk.opacity) {
-        u.Line(row.R() - 78, y + 8, row.R() - 78, y + 32, u.th.line);
-        u.Text({row.R() - 74, y, 62, 40}, std::to_wstring(*g_pk.opacity) + L"%", kBody, u.th.text, kRight);
     }
     y += 40 + 14;
 

@@ -103,6 +103,9 @@ so it also builds with MSVC.
 - Not Electron (Medal's Electron UI alone was ~640 MB private memory in our measurement), and not Qt either: a small
   immediate-mode toolkit (`src/ui/ui.cpp`) drawn with Direct2D/DirectWrite on a flip-model swap chain, redrawn only when
   something changes. Per-monitor DPI, dark title bar, Windows' own icon font.
+- Theme art (`src/ui/themeart.cpp`): the roses round the headings are pictures of 3D roses (`assets/roses.png`, made by
+  `assets/make-roses.py` with Blender), drawn along a stem that goes behind and in front of the letters. The sidebar's
+  roses, puddles and eyes use the same file. They move only while the window is in front and Motion is on.
 - The window is its own process (`tone-deaf.exe --ui`, same exe), started when you open it and gone when you close it, so
   while you play tone deaf is only the recorder in the tray and everything the window used (GPU devices, video decoders,
   thumbnails, driver caches) goes back to Windows. `src/link.cpp`: the recorder publishes its state (recording, FPS,
@@ -111,11 +114,23 @@ so it also builds with MSVC.
   recorder hands it new clips (with game name and bookmarks) and reloads the library when the window exits. The recorder
   never decodes video: thumbnails are made in the window process.
 - Measured (private bytes, Intel UHD recording display 2 at 720p, replay buffer full): recorder 244 MB before opening
-  the window, 247 MB after the window process rendered every page and played video in the editor (peak 250 MB in the
-  window process, all returned when it exits). Before 0.1.3 the window lived in the recorder and about 125 MB stayed after
+  the window, 247 MB after the window process rendered every page and played video in the editor (all of the window
+  process's memory is returned when it exits). Before 0.1.3 the window lived in the recorder and about 125 MB stayed after
   closing it.
-- The window and editor make their GPU devices on the GPU the recorder uses: on hybrid laptops a device on the other GPU
-  would load a second graphics driver and wake that GPU.
+- The editor's decoder and exports use the GPU the window is drawn on: on hybrid laptops a device on the other GPU would
+  load a second graphics driver and wake that GPU.
+- Video is what costs the window memory, so at most one clip is decoded at a time (two during a crossfade): leaving the
+  editor closes its decoder (coming back continues at the same spot), the timeline's pictures are made by the player's
+  own decoder while it is paused, and closing a clip tells the graphics driver to hand its memory back (`GiveBack`).
+  Clips without B-frames (all of tone deaf's own) are decoded in low-latency mode, which needs no spare frames, and only
+  the frames that are shown are copied out of the graphics card.
+- The window's graphics devices are created without the driver's own worker threads (`CreateDeviceFor`): 20-25 MB less per
+  device, and drawing, playback and exports measured no slower. The startup animation stamps its characters from one
+  small picture (a sprite batch); drawn as text it left about 70 MB behind for as long as the window was open.
+- Most private memory of the real window (Intel UHD, 1650x1040, startup animation on, a 1080p 90 fps clip), before and
+  after these changes: Home 153 -> 72 MB, preview 506 -> 241 MB, editor 443 -> 234 MB, clip closed 460 -> 216 MB. In the
+  `mem` run (docs/TESTING.md) a 1440p clip takes 274 MB. Over 300 MB: a crossfade between a 1080p and a 1440p clip, about
+  360 MB while both play.
 
 ### Pieces added for the full app
 - **Capture sources**: Desktop Duplication (a display), Windows.Graphics.Capture (one window, `src/wgc.cpp`), game hook.

@@ -78,13 +78,13 @@ int SelfTest(App& a, const std::wstring& out) {
     // --- keyboard + mouse overlay on the GPU, on a made-up gray NV12 frame (nothing captured) ---
     {
         ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx;
-        int ky = -1, kv = -1, bgy = -1, out = -1;
+        int ky = -1, kv = -1, gap = -1, out = -1;
         const UINT W = 1920, H = 1080;
         if (SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx))) {
             std::vector<uint8_t> init(W * H * 3 / 2, 128);
             D3D11_SUBRESOURCE_DATA sd{init.data(), W};
             D3D11_TEXTURE2D_DESC td{W, H, 1, 1, DXGI_FORMAT_NV12, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
-            InputStyle is; is.keys = true; is.key = L"FF0000";   // bottom left, 100%, black background at 40%
+            InputStyle is; is.keys = true; is.key = L"FF0000";   // bottom left, 100%
             std::unique_ptr<InputViz, InputVizDeleter> iv(NewInputViz(is));
             ComPtr<ID3D11Texture2D> fr, st;
             if (SUCCEEDED(dev->CreateTexture2D(&td, &sd, &fr)) && InputVizDraw(iv.get(), dev.Get(), ctx.Get(), fr.Get(), W, H)) {
@@ -93,20 +93,20 @@ int SelfTest(App& a, const std::wstring& out) {
                 if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &st))) {
                     ctx->CopyResource(st.Get(), fr.Get());
                     if (SUCCEEDED(ctx->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) {
-                        auto* p = (const uint8_t*)m.pData;   // key W's left edge: frame (128, 958); its chroma sample (64, 479)
-                        ky = p[958 * m.RowPitch + 128]; kv = p[(H + 479) * m.RowPitch + 64 * 2 + 1];
-                        bgy = p[996 * m.RowPitch + 28]; out = p[10 * m.RowPitch + 10];
+                        auto* p = (const uint8_t*)m.pData;   // key W, left of its letter: frame (118, 932); its chroma sample (59, 466)
+                        ky = p[932 * m.RowPitch + 118]; kv = p[(H + 466) * m.RowPitch + 59 * 2 + 1];
+                        gap = p[932 * m.RowPitch + 146]; out = p[10 * m.RowPitch + 10];   // between W and E
                         ctx->Unmap(st.Get(), 0);
                     }
                 }
             }
         }
         check(std::abs(ky - 63) <= 3 && std::abs(kv - 240) <= 4, "keyboard overlay: a red key comes out red (Y 63, V 240)", ky * 1000.0 + kv);
-        check(std::abs(bgy - 83) <= 3 && out == 128, "keyboard overlay: 40% background blends, the rest of the frame untouched", bgy);
+        check(gap == 128 && out == 128, "keyboard overlay: nothing behind the keys, the frame between them is untouched", gap);
     }
 
-    // --- instant replay (with the keyboard + mouse panel drawn in: solid blue background, so a crop shows only the panel) ---
-    InputStyle tis; tis.keys = tis.mouse = true; tis.bg = L"0000FF"; tis.bg_op = 100;
+    // --- instant replay (with the keyboard + mouse panel drawn in, with blue keys) ---
+    InputStyle tis; tis.keys = tis.mouse = true; tis.key = L"0000FF";
     a.video.SetInputStyle(tis);
     Sleep(8000);
     std::wstring path = T + L"tao_selftest.mp4";
@@ -128,12 +128,8 @@ int SelfTest(App& a, const std::wstring& out) {
         int x0 = mg & ~1, y0 = ((int)fh - th - mg) & ~1;
         int b = -1, g = -1, r = -1;
         if (!px.empty() && y0 >= 0) {
-            const uint8_t* q = &px[((size_t)(y0 + th / 2) * fw + x0 + 3) * 4];   // panel background, left edge
+            const uint8_t* q = &px[((size_t)(y0 + th / 2) * fw + x0 + (int)(8 * s)) * 4];   // Caps Lock, left of its icon
             b = q[0]; g = q[1]; r = q[2];
-            std::vector<uint8_t> crop((size_t)tw * th * 4);   // only the panel: nothing else from the screen is kept
-            for (int y = 0; y < th; y++) memcpy(&crop[(size_t)y * tw * 4], &px[((size_t)(y0 + y) * fw + x0) * 4], (size_t)tw * 4);
-            for (size_t i = 3; i < crop.size(); i += 4) crop[i] = 255;   // the decoder leaves alpha at 0
-            SaveImage(out + L".input.png", crop.data(), tw, th, tw * 4, false);
         }
         fprintf(f, "INFO  input panel check: frame %ux%u (%zu bytes), panel at %d,%d size %dx%d, bgr %d %d %d\n", fw, fh, px.size(), x0, y0, tw, th, b, g, r);
         check(b > 180 && g < 70 && r < 70, "keyboard + mouse panel is in the saved clip (bottom left)", b);
@@ -306,7 +302,13 @@ int SelfTest(App& a, const std::wstring& out) {
             SaveProject(ed, P);
             Project back; bool kept = LoadProject(P, &back);   // same clip: its edit comes back
             std::shared_ptr<const Film> f1, f2;
-            for (int i = 0; i < 100 && !(f1 = Filmstrip(P, secs3)); i++) Sleep(100);
+            auto strip = [&](std::shared_ptr<const Film>* f) {   // a paused player makes it, and lets go of the file after
+                Player pl; pl.SetProject(ed);
+                for (int i = 0; i < 100 && !(*f = Filmstrip(P, secs3)); i++) Sleep(100);
+            };
+            strip(&f1);
+            int drawn = 0; if (f1) for (auto& fr : f1->frames) drawn += !fr.empty();
+            check(drawn == 40, "editor: the timeline gets its 40 pictures from the player's own decoder", drawn);
             DeleteFileW(P.c_str());
             CopyFileW(path.c_str(), P.c_str(), FALSE);   // a new clip under the same name, written now
             FILETIME now; GetSystemTimeAsFileTime(&now);
@@ -316,7 +318,6 @@ int SelfTest(App& a, const std::wstring& out) {
             check(kept && !reused, "editor: a new clip with a deleted clip's name starts without the old clip's edits", reused);
             f2 = Filmstrip(P, secs3);
             check(f1 && f2 != f1, "editor: ...and without the old clip's timeline pictures", f1 != nullptr);
-            for (int i = 0; i < 100 && !(f2 = Filmstrip(P, secs3)); i++) Sleep(100);   // let its decoder finish before the file goes
             Player pl; pl.SetProject(ed); pl.Seek(2); pl.Close();
             check(pl.Time() == 0, "preview: the next clip starts at 0:00, not where the last one stopped", pl.Time());
             DeleteFileW(P.c_str());
@@ -366,6 +367,15 @@ int SelfTest(App& a, const std::wstring& out) {
         std::string ix = R"({"id":"1","type":2,"token":"t","member":{"user":{"id":"4242","username":"x"}},"data":{"name":"p","options":[{"type":3,"name":"clip","value":"caf\u00e9 \"clutch\""}]}})";
         std::wstring who; BotCmd ic;
         check(BotReadInteraction(ix, &who, &ic) && who == L"4242" && ic.name == L"p" && ic.arg == L"caf\u00e9 \"clutch\"", "clip bot: reads a / command from Discord (user, command, clip name)", 0);
+        auto slash = [&](const char* cmd, const std::string& v) { return BotReadInteraction(std::string("{\"type\":2,\"user\":{\"id\":\"7\"},\"data\":{\"name\":\"") + cmd + "\",\"options\":[{\"type\":3,\"name\":\"clip\",\"value\":\"" + v + "\"}]}}", &who, &ic) && who == L"7"; };
+        std::string code = "td0123456789abcdef0123456789abcdef";
+        bool l1 = slash("link", "clutch play") && ic.name == L"p" && ic.arg == L"clutch play" && slash("link", "td") && ic.name == L"p" && slash("p", code) && ic.name == L"p";
+        bool l2 = slash("link", code) && ic.name == L"link" && BotLinkCodeOk(ic.arg);
+        bool l3 = slash("link", code.substr(0, 20)) && ic.name == L"link" && !BotLinkCodeOk(ic.arg) && slash("link", "my code: TD0123456789ABCDEF") && ic.name == L"link";   // a broken code stays private
+        check(l1 && l2 && l3, "clip bot: /link takes a clip name (same as /p) or a link code, and never posts a broken code as a name", 0);
+        std::string card = BotClipCard(L"hell *1* \"x\"", L"VALORANT", 15.4, 1080, 60, 134107738000000000LL), odd = BotClipCard(L"\u5263", L"", 0, 0, 0, 0);
+        check(card == "32768|### hell \\*1\\* \"x\"|attachment://hell_1_x.mp4|-# VALORANT \xC2\xB7 0:15 \xC2\xB7 1080p60 \xC2\xB7 <t:1766300200:R>" && odd == "32768|### \xE5\x89\xA3|attachment://clip.mp4",
+              "clip bot: a clip becomes one post with its name, video and details", 0);
         std::wstring uv; std::string uu, us, hex(64, 'a'), link = "https://github.com/soui1l/tone-deaf/releases/download/v0.10.0/tone-deaf-setup.exe";
         auto rel = [&](const std::string& url, const std::string& digest) {
             return ReadRelease("{\"tag_name\":\"v0.10.0\",\"assets\":[{\"name\":\"tone-deaf-setup.exe\",\"digest\":" + digest + ",\"browser_download_url\":\"" + url + "\"}]}", &uv, &uu, &us); };

@@ -43,3 +43,5 @@ END
 21 RCDATA "../assets/icon-flowers.png"
 22 RCDATA "../assets/icon-koi.png"
 23 RCDATA "../assets/icon-eye.png"
+// the flowers theme's roses and leaves (assets/make-roses.py, src/ui/themeart.cpp)
+31 RCDATA "../assets/roses.png"

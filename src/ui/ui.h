@@ -79,6 +79,7 @@ public:
     bool capture_next = false;       // test mode: copy the next frame to captured (before it is presented)
     std::vector<uint8_t> captured;   // BGRA
     UINT captured_w = 0, captured_h = 0;
+    float test_dpi = 0;              // test mode: draw as on a display with this DPI (then Resize)
     ID3D11Device* Device() { return d3d_.Get(); }
     ID2D1DeviceContext* Dc() { return dc_.Get(); }
     IWICImagingFactory* Wic() { return wic_.Get(); }
@@ -132,7 +133,7 @@ public:
     void PushOffset(float dx, float dy);  // translates drawing and mouse (scroll areas)
     void PopOffset();
     ComPtr<ID2D1Bitmap1> LoadBitmap(const std::wstring& path, UINT max_w = 0);     // JPEG/PNG -> GPU bitmap
-    ComPtr<ID2D1Bitmap1> LoadBitmapRes(int res_id);                                  // RCDATA PNG
+    ComPtr<ID2D1Bitmap1> LoadBitmapRes(int res_id, UINT max_w = 0);                  // RCDATA PNG
     ComPtr<ID2D1Bitmap1> BitmapFromPixels(const void* bgra, UINT w, UINT h, UINT stride);
 
     // ---- interaction helpers ----

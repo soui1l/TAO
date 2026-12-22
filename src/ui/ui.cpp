@@ -146,7 +146,7 @@ void Ui::SetHeadFont(int style) {
 }
 
 void Ui::CreateTarget() {
-    dpi_ = (float)GetDpiForWindow(hwnd_);
+    dpi_ = test_dpi > 0 ? test_dpi : (float)GetDpiForWindow(hwnd_);
     ComPtr<IDXGISurface> surf;
     if (FAILED(swap_->GetBuffer(0, IID_PPV_ARGS(&surf)))) return;
     D2D1_BITMAP_PROPERTIES1 bp{};
@@ -508,7 +508,7 @@ ComPtr<ID2D1Bitmap1> Ui::LoadBitmap(const std::wstring& path, UINT max_w) {
     if (!wic_ || FAILED(wic_->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec))) return nullptr;
     return FromDecoder(dc_.Get(), wic_.Get(), dec.Get(), max_w);
 }
-ComPtr<ID2D1Bitmap1> Ui::LoadBitmapRes(int res_id) {
+ComPtr<ID2D1Bitmap1> Ui::LoadBitmapRes(int res_id, UINT max_w) {
     HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(res_id), (LPCWSTR)RT_RCDATA);
     if (!r || !wic_) return nullptr;
     HGLOBAL g = LoadResource(nullptr, r);
@@ -516,7 +516,7 @@ ComPtr<ID2D1Bitmap1> Ui::LoadBitmapRes(int res_id) {
     if (!st || FAILED(st->InitializeFromMemory((BYTE*)LockResource(g), SizeofResource(nullptr, r)))) return nullptr;
     ComPtr<IWICBitmapDecoder> dec;
     if (FAILED(wic_->CreateDecoderFromStream(st.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &dec))) return nullptr;
-    return FromDecoder(dc_.Get(), wic_.Get(), dec.Get(), 0);
+    return FromDecoder(dc_.Get(), wic_.Get(), dec.Get(), max_w);
 }
 
 bool Ui::Hover(Rect r) const {

@@ -39,7 +39,7 @@ void Pill(Ui& u, Rect r, const std::wstring& text, Color c);
 void Spark(Ui& u, Rect r, const std::vector<float>& v, Color c, float max_v = 0);
 ID2D1Bitmap* Thumb(Ui& u, const std::wstring& clip_path);
 ID2D1Bitmap* ImageFile(Ui& u, const std::wstring& path);  // a picture file (cached until the window closes)  // cached thumbnail (nullptr until it exists)
-void ColorPickerOpen(Ui& u, std::wstring* hex, int* opacity);   // colour popover at the mouse (src/ui/colorpick.cpp); opacity 0-100 or nullptr
+void ColorPickerOpen(Ui& u, std::wstring* hex);   // colour popover at the mouse (src/ui/colorpick.cpp)
 bool ColorPicker(Ui& u);                                    // draw it after the page; true when the colour changed this frame
 void ColorPickerClose(Ui& u);
 void ClipName(Ui& u, Rect r, const ClipInfo& cl, Font f, bool hover);   // name + pencil; inline rename (src/ui/page_clips.cpp)
@@ -89,7 +89,12 @@ void PerfRelease();
 bool Alive(Ui& u);                          // animate ambient things: the window is in front and Motion is not Off
 int64_t PageEnteredMs();                     // when the current page came on screen (entrance animations)
 bool ExportRunning();
-void TitleText(Ui& u, Rect r, const std::wstring& text, Font f, Color c, uint64_t key, int64_t t0 = 0);   // a title in the ASCII theme's style (window.cpp)
+void TitleText(Ui& u, Rect r, const std::wstring& text, Font f, Color c, uint64_t key, int64_t t0 = 0, float k = 1);   // a title in the ASCII theme's style (window.cpp); k < 1: still decoding
+// the ASCII themes' art (themeart.cpp)
+void RoseVine(Ui& u, const std::vector<float>& cx, float x0, float cap, float base, float gh, float grow, float bloom, uint32_t seed, float alpha, bool front);
+float RoseVineRight(float gh);
+void ThemeIcon(Ui& u, int theme, float x, float y, int which, wchar_t glyph, Color c, float t, bool on);
+void ThemeArtRelease();
 void CopyText(HWND owner, const std::wstring& s);   // text on the clipboard (src/ui/colorpick.cpp)
 void SettingsOwnerPreview(bool on);           // test mode: show the owner-only settings rows
 void EditorSetTab(int tab);                   // test mode                           // stop querying GPU counters

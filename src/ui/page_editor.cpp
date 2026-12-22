@@ -11,6 +11,7 @@ namespace {
 Project g_p;
 std::wstring g_key;                       // the first clip: project files are keyed by it
 Player g_player;
+double g_left_at = 0;   // where the playhead was when the page was left
 std::vector<Project> g_undo, g_redo;
 ComPtr<ID2D1Bitmap1> g_ba, g_bb;
 int g_tab = 0, g_sel = 0, g_text = -1;
@@ -66,6 +67,12 @@ void Edit() {      // before every edit: undo point
     g_redo.clear();
 }
 
+void StartPlayer(double t) {
+    g_player.on_frame = [] { if (AppReady()) TheApp().RunOnMain([] { MainWindowRefresh(); }); };
+    g_player.SetProject(g_p);
+    g_player.Seek(t);
+}
+
 void Load(const std::wstring& clip) {
     g_key = clip; g_undo.clear(); g_redo.clear(); g_sel = 0; g_text = -1; g_zoom = 0; g_scroll = 0;
     g_ba.Reset(); g_bb.Reset();
@@ -77,9 +84,7 @@ void Load(const std::wstring& clip) {
         ClipInfo ci;
         if (Library::Get().Get(clip, &ci)) g_p.marks = ci.marks;
     }
-    g_player.on_frame = [] { if (AppReady()) TheApp().RunOnMain([] { MainWindowRefresh(); }); };
-    g_player.SetProject(g_p);
-    g_player.Seek(0);
+    StartPlayer(0);
 }
 
 std::wstring FrameTime(double t) { wchar_t b[32]; int m = (int)(t / 60); swprintf(b, 32, L"%d:%05.2f", m, t - m * 60); return b; }
@@ -133,7 +138,8 @@ void Picker(Ctx& c, Rect area) {
 }  // namespace
 
 void EditorOpen(const std::wstring& clip) { Load(clip); g_picking = false; }
-void EditorRelease() { g_player.Close(); g_ba.Reset(); g_bb.Reset(); g_film.clear(); }
+// Leaving the editor (or closing the window): its video decoder is 100 MB or more. Coming back picks up where it was, paused.
+void EditorRelease() { if (g_player.Running()) g_left_at = g_player.Time(); g_player.Close(); g_ba.Reset(); g_bb.Reset(); g_film.clear(); }
 void EditorSetTab(int tab) { g_tab = tab; }
 bool ExportRunning() { return g_job && !g_job->done; }
 
@@ -178,6 +184,7 @@ void Editor(Ctx& c) {
                 return;
             }
     if (u.released && g_dirty) { Changed(); g_dirty = false; }
+    if (!g_player.Running()) StartPlayer(g_left_at);
     double dur = g_p.Duration(), t = g_player.Time();
     if (g_player.Playing()) u.RequestFrame(33);
     if (g_sel >= (int)g_p.segs.size()) g_sel = (int)g_p.segs.size() - 1;

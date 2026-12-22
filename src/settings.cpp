@@ -66,9 +66,8 @@ std::vector<Bind> Binds(Settings& s) {
         {L"Overlay", L"show_fps", 'b', &s.ov_fps}, {L"Overlay", L"show_game", 'b', &s.ov_game}, {L"Overlay", L"show_performance", 'b', &s.ov_perf},
         {L"InputOverlay", L"keys", 'b', &s.input.keys}, {L"InputOverlay", L"mouse", 'b', &s.input.mouse},
         {L"InputOverlay", L"position", 'i', &s.input.pos, 0, 3}, {L"InputOverlay", L"scale", 'i', &s.input.scale, 50, 200},
-        {L"InputOverlay", L"background_opacity", 'i', &s.input.bg_op, 0, 100}, {L"InputOverlay", L"key_color", 's', &s.input.key},
+        {L"InputOverlay", L"key_color", 's', &s.input.key},
         {L"InputOverlay", L"pressed_color", 's', &s.input.press}, {L"InputOverlay", L"text_color", 's', &s.input.text},
-        {L"InputOverlay", L"background_color", 's', &s.input.bg},
         {L"Discord", L"rich_presence", 'b', &s.discord_rpc}, {L"Discord", L"show_game", 'b', &s.discord_game}, {L"Discord", L"button_link", 's', &s.discord_url},
         {L"Discord", L"clip_bot", 'b', &s.bot}, {L"Discord", L"clip_bot_token", 's', &s.bot_token}, {L"Discord", L"valorant_key", 's', &s.val_key},
         {L"Discord", L"clip_relay", 'b', &s.relay}, {L"Discord", L"clip_relay_code", 's', &s.relay_code}
@@ -149,6 +148,7 @@ Settings LoadSettings(const std::wstring& f) {
         if (s.accent == L"7C6CF6") s.accent = L"4C7DFF";
         s.top_style = 0; s.home_cat = 0; s.ui_rev = 2; fresh = true;
     }
+    if (s.input.key == L"3A3A40" && s.input.press == L"C8D46A") { InputStyle now; s.input.key = now.key; s.input.press = now.press; }   // the keyboard's colours up to 0.3.4, never changed
     if (s.codec != L"hevc" && s.codec != L"av1") s.codec = L"h264";
     s.hevc = s.codec == L"hevc";
     s.games.clear();

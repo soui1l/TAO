@@ -89,7 +89,7 @@ void VideoEngine::Stop() {
     *done = true;
 }
 
-static std::atomic<int64_t> g_recorder_gpu{0};   // LUID of the recorder's adapter (0 = recorder not running)
+static std::atomic<int64_t> g_recorder_gpu{0};   // LUID of the recorder's adapter (0 = no device made yet in this process)
 static int64_t Luid(IDXGIAdapter1* a) { DXGI_ADAPTER_DESC1 d; a->GetDesc1(&d); return ((int64_t)d.AdapterLuid.HighPart << 32) | d.AdapterLuid.LowPart; }
 
 HRESULT CreateDeviceFor(HMONITOR m, UINT flags, ID3D11Device** dev, ID3D11DeviceContext** ctx) {
@@ -102,7 +102,10 @@ HRESULT CreateDeviceFor(HMONITOR m, UINT flags, ID3D11Device** dev, ID3D11Device
             for (UINT j = 0; !by_monitor && ad->EnumOutputs(j, &o) != DXGI_ERROR_NOT_FOUND; j++) { DXGI_OUTPUT_DESC od; o->GetDesc(&od); if (od.Monitor == m) by_monitor = ad; }
         }
     if (!pick) pick = by_monitor;
-    return D3D11CreateDevice(pick.Get(), pick ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, dev, nullptr, ctx);
+    flags |= D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;   // the driver's own threads keep 20-25 MB of buffers for every device
+    HRESULT hr = D3D11CreateDevice(pick.Get(), pick ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, dev, nullptr, ctx);
+    if (SUCCEEDED(hr) && pick && !rec) g_recorder_gpu = Luid(pick.Get());   // the window process: its first device (the window's) decides for the decoder and exports too
+    return hr;
 }
 
 HRESULT VideoEngine::Init() {

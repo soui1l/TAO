@@ -3,6 +3,7 @@
 #include "pages.h"
 #include "cats.h"
 #include "../library.h"
+#include "../editor.h"
 #include <dwmapi.h>
 #include <shellscalingapi.h>
 #include <shellapi.h>
@@ -40,6 +41,9 @@ bool g_active = true;               // this window's app is in front: animation 
 int64_t g_settle_ms = 0;            // just left: running transitions may finish until then, so nothing freezes halfway
 bool g_held = false;                // a slider or colour is being dragged: its value is saved once, when it's let go
 int64_t g_blink_ms = 0;             // the sidebar eye's last blink
+uint32_t g_frame = 0;               // frames drawn: a title that wasn't in the last one is new on screen
+bool g_still = false;               // test mode: titles as they are once their entrance is over
+std::function<void(Ui&)> g_test_page;   // test mode: drawn in place of the page
 const float kTopH = 48;
 
 const page::NavItem kNav[page::kPageCount] = {
@@ -251,6 +255,7 @@ void DrawSidebar(Ui& u, App& a, float w) {
         Color ic = on ? (a.s.ui_theme < 3 ? u.th.accent : u.th.text) : Mix(u.th.faint, u.th.text, t * 0.8f);
         ID2D1Bitmap* img = a.s.ui_theme < 3 ? nullptr : n.p == page::kGames ? page::ExeIcon(u, game_path) : n.p == page::kClips && has_newest && !newest.shot ? page::Thumb(u, newest.path) : nullptr;
         if (img) u.Image({ix + 8 + nudge, y + 8, 28, 28}, img, on || hv ? 1.f : 0.6f, true, n.p == page::kClips ? 6 : 5);
+        else if (a.s.ui_theme < 3) page::ThemeIcon(u, a.s.ui_theme, ix + 22, y + 22, i, n.glyph, ic, t, on);
         else u.Icon({ix + nudge, y, 44, 44}, n.glyph, ic);
         if (label > 0) {
             wchar_t idx[8]; swprintf(idx, 8, L"%02d", i + 1);
@@ -314,7 +319,7 @@ void DrawQuickPanel(Ui& u, App& a, Rect pill) {
     // capture source
     label(icon::Monitor, L"Capture");
     int mode = g_draft.source == L"window" ? 0 : 1;
-    if (u.Segmented(Ui::Id(L"q-src"), {right - 200, ry + 5, 200, 34}, {L"Game", L"Desktop"}, &mode)) {
+    if (u.Dropdown(Ui::Id(L"q-src"), {right - 240, ry + 5, 190, 34}, {L"Game", L"Desktop"}, &mode)) {
         g_draft.source = mode == 0 ? L"window" : L"monitor";
         QuickCommit(a);
         if (!g_pending) u.Toast(mode == 0 ? L"Recording the game's window (the screen until a game is running)" : L"Recording the whole screen");
@@ -378,7 +383,8 @@ void DrawCaptionButtons(Ui& u) {
 const int64_t kSplashMs = 3800, kFrameMs = 35;
 bool SplashActive() { return g_opened_ms && NowMs() - g_opened_ms < kSplashMs; }
 float Hash01(uint32_t h) { h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16; return (h & 0xFFFFFF) / 16777216.f; }
-struct SplashAnim { int cols = 0, rows = 0, frames = 0; std::vector<D2D1_COLOR_F> pal; wchar_t glyph[16]{}; std::vector<uint8_t> raw; const uint8_t* data = nullptr; } g_anim;
+struct SplashAnim { int cols = 0, rows = 0, frames = 0; std::vector<D2D1_COLOR_F> pal; wchar_t glyph[16]{}; std::vector<uint8_t> raw; const uint8_t* data = nullptr;
+    ComPtr<ID2D1Bitmap1> sheet; ComPtr<ID2D1SpriteBatch> batch; } g_anim;
 bool LoadSplash() {
     if (g_anim.data) return true;
     int theme = TheApp().s.ui_theme;
@@ -405,7 +411,7 @@ bool LoadSplash() {
     g_anim.data = p + off;
     return true;
 }
-void FreeSplash() { g_anim.data = nullptr; std::vector<uint8_t>().swap(g_anim.raw); }
+void FreeSplash() { g_anim.data = nullptr; std::vector<uint8_t>().swap(g_anim.raw); g_anim.sheet.Reset(); g_anim.batch.Reset(); }
 void DrawSplash(Ui& u) {
     if (!SplashActive()) { if (g_anim.data) FreeSplash(); return; }
     if (u.pressed) { int64_t skip = NowMs() - (kSplashMs - 450); if (g_opened_ms > skip) g_opened_ms = skip; }
@@ -415,7 +421,7 @@ void DrawSplash(Ui& u) {
     float W = u.Width(), H = u.Height(), bottom = H * 0.62f;
     u.Fill({0, 0, W, H}, Alpha(u.th.bg, 1 - out * out));
     if (LoadSplash()) {
-        const SplashAnim& A = g_anim;
+        SplashAnim& A = g_anim;
         // cells keep the export's 6:10 shape; the font is sized so that one character advance is one cell
         static ComPtr<IDWriteTextFormat> fmt;
         static float fmt_size = 0, adv1 = 0;
@@ -432,40 +438,53 @@ void DrawSplash(Ui& u) {
             fmt.Reset();
             if (FAILED(u.Dw()->CreateTextFormat(fam, nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fs, L"en-us", &fmt))) return;
             fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            fmt_size = fs;
+            fmt_size = fs; A.sheet.Reset();
         }
         float x0 = (W - A.cols * adv) / 2, y0 = H * 0.05f;
         int f = std::min(A.frames - 1, (int)(ms / kFrameMs));
         size_t cells = (size_t)A.cols * A.rows;
         const uint8_t* gl = A.data + (size_t)f * cells * 2, *cl = gl + cells;
-        std::vector<ComPtr<ID2D1SolidColorBrush>> br(A.pal.size());
-        for (size_t k = 0; k < br.size(); k++) { D2D1_COLOR_F c = A.pal[k]; c.a = 1 - out; u.Dc()->CreateSolidColorBrush(c, &br[k]); }
-        std::wstring row(A.cols, L' ');
-        for (int j = 0; j < A.rows; j++) {   // one text layout per row; each run of one colour gets its brush
-            const uint8_t* g = gl + (size_t)j * A.cols, *c = cl + (size_t)j * A.cols;
-            int first = -1;
-            for (int i = 0; i < A.cols; i++) {
-                bool keep = g[i] && !(out > 0 && Hash01((uint32_t)(j * A.cols + i) * 2654435761u) < out * 1.2f);   // falls apart at random
-                row[i] = keep ? A.glyph[g[i] & 15] : L' ';
-                if (keep && first < 0) first = i;
+        // Thousands of characters a frame: stamped from one small picture of the 16 glyphs. (As text they left 60 MB behind.)
+        // Each glyph is in it at four quarter-pixel positions, so the stamps sit on whole pixels and stay as sharp as text.
+        ComPtr<ID2D1DeviceContext3> dc;
+        if (FAILED(u.Dc()->QueryInterface(IID_PPV_ARGS(&dc)))) return;   // Windows 10 1607 or later
+        float k = u.Dpi() / 96;
+        UINT gw = (UINT)(adv * k) + 4, gh = (UINT)(lh * k * 1.6f) + 1;
+        D2D1_SIZE_U have = A.sheet ? A.sheet->GetPixelSize() : D2D1_SIZE_U{0, 0};
+        if (!A.batch || have.width != 16 * gw || have.height != 4 * gh) {   // also after a resize or a move to a display with other scaling
+            D2D1_BITMAP_PROPERTIES1 bp{{DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED}, u.Dpi(), u.Dpi(), D2D1_BITMAP_OPTIONS_TARGET};
+            ComPtr<ID2D1Image> old; ComPtr<ID2D1SolidColorBrush> white; D2D1_MATRIX_3X2_F ot;
+            if (FAILED(dc->CreateBitmap({16 * gw, 4 * gh}, nullptr, 0, &bp, &A.sheet)) || FAILED(dc->CreateSpriteBatch(&A.batch)) ||
+                FAILED(dc->CreateSolidColorBrush({1, 1, 1, 1}, &white))) return;
+            dc->GetTarget(&old); dc->GetTransform(&ot);
+            dc->SetTarget(A.sheet.Get()); dc->SetTransform(D2D1::Matrix3x2F::Identity()); dc->Clear({0, 0, 0, 0});
+            for (UINT i = 0; i < 64; i++) {
+                float x = ((i & 15) * gw + 1 + (i >> 4) / 4.f) / k, y = (i >> 4) * gh / k;
+                dc->DrawText(&A.glyph[i & 15], 1, fmt.Get(), {x, y, x + 100, y + 100}, white.Get());
             }
-            if (first < 0) continue;
-            ComPtr<IDWriteTextLayout> lay;
-            if (FAILED(u.Dw()->CreateTextLayout(row.c_str(), (UINT32)A.cols, fmt.Get(), A.cols * adv + 64, lh * 2, &lay))) continue;
-            for (int i = first; i < A.cols;) {
-                if (row[i] == L' ') { i++; continue; }
-                int s = i;
-                while (i < A.cols && row[i] != L' ' && c[i] == c[s]) i++;
-                if (c[s] < br.size()) lay->SetDrawingEffect(br[c[s]].Get(), {(UINT32)s, (UINT32)(i - s)});
-            }
-            u.Dc()->DrawTextLayout({x0, y0 + j * lh}, lay.Get(), br[0].Get());
+            dc->SetTarget(old.Get()); dc->SetTransform(ot);
+        }
+        std::vector<D2D1_RECT_F> at; std::vector<D2D1_RECT_U> from; std::vector<D2D1_COLOR_F> col;
+        for (size_t n = 0; n < cells; n++) {
+            if (!gl[n] || cl[n] >= A.pal.size() || (out > 0 && Hash01((uint32_t)n * 2654435761u) < out * 1.2f)) continue;   // falls apart at random
+            float x = (x0 + n % A.cols * adv) * k, y = std::round((y0 + n / A.cols * lh) * k), px = std::floor(x);
+            UINT sx = (gl[n] & 15) * gw, sy = (UINT)((x - px) * 4) * gh;
+            at.push_back({(px - 1) / k, y / k, (px - 1 + gw) / k, (y + gh) / k});
+            from.push_back({sx, sy, sx + gw, sy + gh});
+            D2D1_COLOR_F c = A.pal[cl[n]]; c.a = 1 - out; col.push_back(c);
+        }
+        A.batch->Clear();
+        if (!at.empty() && SUCCEEDED(A.batch->AddSprites((UINT32)at.size(), at.data(), from.data(), col.data()))) {
+            dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);   // what sprites need
+            dc->DrawSpriteBatch(A.batch.Get(), A.sheet.Get(), D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+            dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         }
         bottom = y0 + A.rows * lh;
     }
     if (t > 0.4f) {
         float wk = std::clamp((t - 0.4f) / 0.9f, 0.f, 1.f), wy = bottom + 6;
         float ww = u.TextWidth(L"tone deaf", kDisplay);
-        page::TitleText(u, {W / 2 - ww / 2, wy, ww + 80, 76}, Ui::Scramble(L"tone deaf", wk, 11), kDisplay, Alpha(u.th.text, 1 - out), Ui::Id(L"splash-word"), g_opened_ms + 400);
+        page::TitleText(u, {W / 2 - ww / 2, wy, ww + 80, 76}, L"tone deaf", kDisplay, Alpha(u.th.text, 1 - out), Ui::Id(L"splash-word"), g_opened_ms + 400, wk);
         u.Text({0, wy + 76, W, 18}, L"INSTANT REPLAY", kLabel, Alpha(u.th.sub, wk * (1 - out)), kCenter);
         u.Fill({W / 2 - 60, wy + 100, 120 * std::min(1.f, ms / (float)(kSplashMs - 450)), 1}, Alpha(u.th.accent, 0.8f * (1 - out)));   // loading hairline
     }
@@ -561,10 +580,11 @@ void Render() {
     th.motion = a.s.ui_motion;
     u.th = th;
     if (!u.BeginFrame()) return;
+    g_frame++;
     u.SetHeadFont(a.s.ui_font);
     if (g_shown_theme != a.s.ui_theme) {   // a new ASCII theme: its icons, and the splash plays again with its animation
         if (g_shown_theme >= 0) { g_opened_ms = NowMs(); FreeSplash(); }
-        g_shown_theme = a.s.ui_theme; g_logo.Reset(); ApplyWindowIcon(g_shown_theme);
+        g_shown_theme = a.s.ui_theme; g_logo.Reset(); page::ThemeArtRelease(); ApplyWindowIcon(g_shown_theme);
     }
     if (!g_pending && !g_held) g_draft = a.s;  // follow changes made elsewhere (tray, hotkeys, game detection)
     bool alive = page::Alive(u);
@@ -602,10 +622,11 @@ void Render() {
     bool blocked = u.block_input;
     u.block_input = blocked || over_side;   // the open sidebar covers the page: the page mustn't react under it
     static int shown = -1;   // page transition: the new page rises 14 px and fades in
-    if (shown != (int)g_page) { shown = (int)g_page; g_page_t0 = NowMs(); }
+    if (shown != (int)g_page) { if (shown == page::kEditor) page::EditorRelease(); shown = (int)g_page; g_page_t0 = NowMs(); }
     float pk = u.th.motion ? Ease((NowMs() - g_page_t0) / 300.f) : 1.f;
     if (pk < 1) { u.RequestFrame(); u.PushOffset(0, (1 - pk) * 14); }
-    switch (g_page) {
+    if (g_test_page) g_test_page(u);
+    else switch (g_page) {
     case page::kHome: page::Home(c); break;
     case page::kClips: page::Clips(c); break;
     case page::kEditor: page::Editor(c); break;
@@ -726,45 +747,6 @@ int64_t PageEnteredMs() { return g_page_t0; }
 
 // ---- ASCII theme text: page titles, the Home headline and the splash name carry the theme ----
 namespace {
-// A flower as line art (hairline outlines, see-through petals) opening with p 0..1 on a thin stem out of a letter.
-void Bloom(Ui& u, float x, float y, float size, float p, uint32_t seed, float alpha) {
-    ID2D1DeviceContext* dc = u.Dc();
-    ComPtr<ID2D1Factory> fac; dc->GetFactory(&fac);
-    float lean = ((int)(seed % 7) - 3) * 0.12f, sp = std::clamp(p * 2, 0.f, 1.f), bp = std::clamp(p * 1.6f - 0.6f, 0.f, 1.f);
-    float hx = x + lean * size * 1.6f, hy = y - size * 1.5f;
-    auto L = [](D2D1_POINT_2F a, D2D1_POINT_2F b, float t) { return D2D1_POINT_2F{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t}; };
-    ComPtr<ID2D1PathGeometry> g; ComPtr<ID2D1GeometrySink> sk;
-    if (SUCCEEDED(fac->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&sk))) {   // the stem grows: the curve cut at sp
-        D2D1_POINT_2F a{x, y}, c{x + lean * size * 2.2f, y - size * 0.6f}, b{hx, hy}, q1 = L(a, c, sp), q2 = L(q1, L(c, b, sp), sp);
-        sk->BeginFigure(a, D2D1_FIGURE_BEGIN_HOLLOW); sk->AddQuadraticBezier({q1, q2}); sk->EndFigure(D2D1_FIGURE_END_OPEN); sk->Close();
-        ComPtr<ID2D1SolidColorBrush> br; Color st = u.th.accent2;
-        dc->CreateSolidColorBrush({st.r, st.g, st.b, 0.7f * alpha}, &br);
-        if (br) dc->DrawGeometry(g.Get(), br.Get(), 1.f);
-    }
-    if (bp <= 0) return;
-    ComPtr<ID2D1PathGeometry> pg; ComPtr<ID2D1GeometrySink> ps;   // one petal: a teardrop, rotated around the head
-    if (FAILED(fac->CreatePathGeometry(&pg)) || FAILED(pg->Open(&ps))) return;
-    ps->BeginFigure({0, 0}, D2D1_FIGURE_BEGIN_FILLED);
-    ps->AddBezier({{-0.45f, -0.3f}, {-0.32f, -0.92f}, {0, -1}});
-    ps->AddBezier({{0.32f, -0.92f}, {0.45f, -0.3f}, {0, 0}});
-    ps->EndFigure(D2D1_FIGURE_END_CLOSED); ps->Close();
-    Color pc = seed % 3 ? u.th.accent : u.th.text;   // most in the accent, some in the paper colour
-    ComPtr<ID2D1SolidColorBrush> line, fill;
-    dc->CreateSolidColorBrush({pc.r, pc.g, pc.b, 0.9f * alpha}, &line);
-    dc->CreateSolidColorBrush({pc.r, pc.g, pc.b, 0.16f * alpha}, &fill);
-    if (!line || !fill) return;
-    D2D1_MATRIX_3X2_F old; dc->GetTransform(&old);
-    int n = 5 + seed % 2;
-    float rot = (float)(seed % 60), s = size * (0.25f + 0.75f * bp);
-    for (int i = 0; i < n; i++) {
-        float k = s * (0.82f + 0.18f * ((seed >> i) & 1));
-        dc->SetTransform(D2D1::Matrix3x2F::Scale(k * 0.8f, k) * D2D1::Matrix3x2F::Rotation(rot + i * 360.f / n) * D2D1::Matrix3x2F::Translation(hx, hy) * old);
-        dc->FillGeometry(pg.Get(), fill.Get());
-        dc->DrawGeometry(pg.Get(), line.Get(), 1.f / k);
-    }
-    dc->SetTransform(old);
-    u.Circle(hx, hy, 1.3f * bp, Alpha(u.th.accent2, alpha));
-}
 // A koi from the side: teardrop body, forked tail, colour patches; heading `ang` radians, `len` px long.
 void Koi(Ui& u, float x, float y, float ang, float len, float alpha) {
     ID2D1DeviceContext* dc = u.Dc();
@@ -789,34 +771,38 @@ void Koi(Ui& u, float x, float y, float ang, float len, float alpha) {
 }
 }  // namespace
 
-// Flowers: line-art flowers bloom out of some letters as the title arrives, and again on hover. Koi: hovering the
+// Flowers: a rose vine grows round the word as the title arrives and its roses close and open again on hover
+// (themeart.cpp). Koi: hovering the
 // words makes a koi leap out and splash back in, the letters rippling around it. Eye: the title blinks now and then
-// and glitches (also when hovered). Custom, or Motion off: plain text.
-void TitleText(Ui& u, Rect r, const std::wstring& text, Font f, Color c, uint64_t key, int64_t t0) {
+// and glitches (also when hovered). Custom: plain text; Motion off: plain text, or the roses in full bloom.
+// k 0..1: the text decodes out of random characters (1: as it is).
+void TitleText(Ui& u, Rect r, const std::wstring& title, Font f, Color c, uint64_t key, int64_t t0, float k) {
     int theme = TheApp().s.ui_theme;
-    if (theme > 2 || u.th.motion == 0 || text.empty()) { u.Text(r, text, f, c); return; }
-    struct St { int64_t hover0 = 0, jump0 = -100000, blink = 0, glitch = 0; float jx = 0, dir = 1; bool hv = false; };
+    std::wstring text = Ui::Scramble(title, k, (uint32_t)(key >> 7) % 97);
+    if (theme > 2 || (u.th.motion == 0 && theme) || text.empty()) { u.Text(r, text, f, c); return; }
+    struct St { int64_t hover0 = 0, jump0 = -100000, blink = 0, glitch = 0, born = 0; float jx = 0, dir = 1; bool hv = false; uint32_t frame = 0; };
     static std::unordered_map<uint64_t, St> states;
     if (states.size() > 64) states.clear();
     St& st = states[key];
     int64_t now = NowMs();
-    if (!t0) t0 = PageEnteredMs();
+    if (!t0) { if (st.frame + 1 < g_frame) st.born = now; t0 = std::max(PageEnteredMs(), st.born); }   // a settings tab's title is new too
+    st.frame = g_frame;
     std::vector<float> cx = u.CharX(text, f);
     float tw = cx.back(), gh = u.TextHeight(L"Ag", f, 1000), yc = r.y + r.h / 2, a = c.a;
     bool hv = u.Hover({r.x, yc - gh / 2, tw, gh}), enter = hv && !st.hv;
     st.hv = hv;
     if (theme == 0) {
         if (enter) st.hover0 = now;
-        float age = (now - std::max(t0, st.hover0)) / 1000.f;
+        float age = (now - t0) / 1900.f, wave = (now - st.hover0) / 1300.f;   // growing; closing and opening again
+        if (u.th.motion == 0 || g_still || !g_active) age = wave = 1;   // in the background: finished, never stuck halfway
+        std::vector<float> at = u.CharX(title, f);   // the word as it will be, not the characters it decodes from
+        if (at.back() > r.w) for (float& x : at) x = std::min(x, r.w);
+        float size = u.Fmt(f)->GetFontSize(), base = yc + size * 0.35f, cap = yc - size * 0.35f, grow = std::clamp(age, 0.f, 1.f);
+        float bloom = wave < 1 ? 1 - 0.62f * std::sin(wave * 3.14159f) : 1;
+        page::RoseVine(u, at, r.x, cap, base, gh, grow, bloom, (uint32_t)(key >> 9), a, false);
         u.Text(r, text, f, c);
-        float size = std::clamp(gh * 0.26f, 5.f, 14.f);
-        for (size_t i = 0, k = 0; i < text.size(); i++) {
-            uint32_t h = (uint32_t)(key >> 8) * 31u + (uint32_t)i * 2654435761u;
-            if (text[i] == L' ' || (h >> 7) % 3) continue;
-            float p = Ease((age - 0.14f * k++) / 0.9f);
-            if (p > 0) Bloom(u, r.x + (cx[i] + cx[i + 1]) / 2, yc - gh * 0.32f, size, p, h >> 3, a);
-        }
-        if (age < 2.5f) u.RequestFrame(33);
+        page::RoseVine(u, at, r.x, cap, base, gh, grow, bloom, (uint32_t)(key >> 9), a, true);
+        if (age < 1 || wave < 1) u.RequestFrame(33);
         return;
     }
     if (theme == 1) {
@@ -877,10 +863,11 @@ void TitleText(Ui& u, Rect r, const std::wstring& text, Font f, Color c, uint64_
 void Header(Ui& u, Rect r, const std::wstring& title, const std::wstring& sub) {
     float k = u.th.motion ? std::clamp((NowMs() - g_page_t0) / 450.f, 0.f, 1.f) : 1.f;
     if (k < 1) u.RequestFrame(33);
-    TitleText(u, {r.x, r.y - 6, r.w, 46}, Ui::Scramble(title, k, (uint32_t)g_page), kTitle, u.th.text, Ui::Id(title.c_str(), 31));
+    bool roses = TheApp().s.ui_theme == 0;
+    TitleText(u, {r.x, r.y - 6, r.w, 46}, title, kTitle, u.th.text, Ui::Id(title.c_str(), 31), 0, k);
     wchar_t idx[8]; swprintf(idx, 8, L"/%02d", (int)g_page + 1);
-    u.Text({r.x + u.TextWidth(title, kTitle) + 8, r.y - 1, 48, 16}, idx, kLabel, u.th.accent);
-    u.Fill({r.x, r.y + 40, 24 * Ease(k), 2}, u.th.accent);
+    u.Text({r.x + u.TextWidth(title, kTitle) + (roses ? RoseVineRight(38) : 8), r.y - 1, 48, 16}, idx, kLabel, u.th.accent);
+    if (!roses) u.Fill({r.x, r.y + 40, 24 * Ease(k), 2}, u.th.accent);   // the vine runs there
     if (!sub.empty()) u.Text({r.x, r.y + 44, r.w, 22}, sub, kBody, u.th.sub);
 }
 
@@ -915,7 +902,7 @@ float Section(Ui& u, float x, float y, float w, const std::wstring& title, const
 Rect Row(Ui& u, float x, float& y, float w, const std::wstring& label, const std::wstring& help, float ctrl_w, float h) {
     float ch = h > 56 ? h - 20 : 36;                          // control height (checkbox grids are taller)
     bool stack = ctrl_w > 60 && w - ctrl_w - 40 < (help.empty() ? 110 : 200);   // no room beside the label: control goes under it
-    float text_w = stack ? w - 40 : w - ctrl_w - 40;
+    float text_w = stack ? w - 40 : w - ctrl_w - 56;
     float hh = help.empty() ? 0 : u.TextHeight(help, kSmall, text_w);
     if (stack) {
         u.Text({x + 20, y + 12, text_w, 22}, label, kBody, u.th.text);
@@ -993,7 +980,7 @@ ID2D1Bitmap* Thumb(Ui& u, const std::wstring& clip) {
 
 
 ID2D1Bitmap* CatPhoto(Ui& u, int res) { auto& b = g_cats[res == 6]; if (!b) b = u.LoadBitmapRes(res); return b.Get(); }
-void DropBitmaps() { g_thumbs.clear(); g_thumb_miss.clear(); g_logo.Reset(); g_cats[0].Reset(); g_cats[1].Reset(); g_bgpic.Reset(); g_bgpic_path.clear(); g_quick = false; FreeSplash(); g_shown_theme = -1; }
+void DropBitmaps() { ThemeArtRelease(); g_thumbs.clear(); g_thumb_miss.clear(); g_logo.Reset(); g_cats[0].Reset(); g_cats[1].Reset(); g_bgpic.Reset(); g_bgpic_path.clear(); g_quick = false; FreeSplash(); g_shown_theme = -1; }
 
 bool NeedsRestart(const Settings& o, const Settings& s) {
     return o.fps != s.fps || o.width != s.width || o.height != s.height || o.video_kbps != s.video_kbps || o.keyframe_sec != s.keyframe_sec ||
@@ -1111,21 +1098,63 @@ std::wstring DateText(int64_t ft) {
 }
 }  // namespace page
 
+// --uishots <dir> <clip> mem: uses the window the way a person does and logs the most memory each step took, and how many video
+// frames were shown. On the test display behind everything, never in front (a game may be running). Records nothing.
+static void MemoryTour(const std::wstring& clip) {
+    RECT mr{}; DisplayRect(TheApp().s.monitor, &mr);
+    g_wnd = CreateWindowExW(WS_EX_NOACTIVATE, L"TAO.window", L"tone deaf", WS_OVERLAPPEDWINDOW, mr.left + 40, mr.top + 40, 1320, 840, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    float k = GetDpiForWindow(g_wnd) / 96.f;   // as large as the real window
+    SetWindowPos(g_wnd, HWND_BOTTOM, 0, 0, (int)(1320 * k), (int)(840 * k), SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if (!g_ui.Init(g_wnd)) { Log("uishots: UI init failed"); return; }
+    g_opened_ms = NowMs();   // with the startup animation
+    g_draft = TheApp().s;
+    Library::Get().Rescan();
+    size_t worst = 0;
+    auto step = [&](const wchar_t* name, double secs) {
+        size_t top = 0; int f0 = Player::frames;
+        for (int64_t end = NowMs() + (int64_t)(secs * 1000); NowMs() < end; Sleep(15)) {
+            MSG msg; while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+            if (g_wnd) { g_active = true; Render(); }
+            PROCESS_MEMORY_COUNTERS_EX pm{}; GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pm, sizeof pm);
+            top = std::max(top, (size_t)pm.PrivateUsage);
+        }
+        LogMem(name);
+        Log("tour %-16ls most %4.0f MB, %d video frames", name, top / 1048576.0, Player::frames - f0);
+        worst = std::max(worst, top);
+    };
+    g_page = page::kHome; step(L"startup", kSplashMs / 1000.0); step(L"home", 1);
+    for (page::Page p : {page::kClips, page::kGames, page::kSettings, page::kPerf}) { page::Go(p); step(L"looking around", 0.7); }
+    g_page = page::kEditor; page::EditorOpen(clip); step(L"editor opened", 3);
+    g_ui.keys = {VK_SPACE}; step(L"editor playing", 3);
+    page::Go(page::kHome); step(L"home again", 2);
+    page::PreviewOpen(clip); step(L"preview playing", 3);
+    page::PreviewClose(); step(L"preview closed", 2);
+    page::Go(page::kEditor); step(L"back in editor", 2);
+    DestroyWindow(g_wnd); step(L"window closed", 0.5);
+    bool played = Player::frames > 100;   // a clip that didn't play proves nothing
+    Log("tour %s: the most was %.0f MB (limit 300)%s", played && worst < 300 * 1048576ull ? "PASS" : "FAIL", worst / 1048576.0, played ? "" : ", but the clip didn't play");
+}
+
 // Test mode (TAO.exe --uishots <dir>): renders every page in a window that is never shown and saves PNGs, so the UI
 // can be checked without putting windows on anyone's screen.
-void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
+// only: just the pictures whose name starts with this. theme >= 0: every page in that ASCII theme, without the tests.
+void RenderPageShots(const std::wstring& dir, const std::wstring& clip, const std::wstring& only, int theme) {
     auto mem = LogMem;
     mem(L"recorder only");
     HINSTANCE inst = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc{sizeof wc}; wc.style = CS_DBLCLKS; wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = L"TAO.window";
     RegisterClassExW(&wc);
+    if (only == L"mem" && !clip.empty()) { MemoryTour(clip); return; }
     RECT mr{};   // on the recorded display, like a real window on the screen being recorded (same GPU)
     DisplayRect(TheApp().s.monitor, &mr);
     g_wnd = CreateWindowExW(0, L"TAO.window", L"tone deaf", WS_OVERLAPPEDWINDOW, mr.left, mr.top, 1320, 860, nullptr, nullptr, inst, nullptr);
     if (!g_ui.Init(g_wnd)) { Log("uishots: UI init failed"); return; }
+    if (theme >= 0) TheApp().s.ui_theme = theme;   // in memory only
     g_draft = TheApp().s;
     Library::Get().Rescan();
+    g_still = true;
     auto shoot = [&](const std::wstring& name, int frames) {
+        if (name.rfind(only, 0) != 0) return;
         for (int i = 0; i < frames; i++) {   // a few frames: thumbnails/waveforms/decoded video arrive, animations settle
             MSG msg; while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
             if (i == frames - 1) g_ui.capture_next = true;
@@ -1153,7 +1182,7 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
             for (int t = 1; t < page::kSettingsTabs; t++) { page::SettingsTab(t); shoot(L"settings_tab" + std::to_wstring(t), 8); }
         if (p == page::kSettings) page::SettingsTab(0);
     }
-    {   // a save-on-Enter box keeps what's typed and saves it on Enter (0.1.19 lost every key, so friends' IDs never saved)
+    if (theme < 0 && only.empty()) {   // a save-on-Enter box keeps what's typed and saves it on Enter (0.1.19 lost every key, so friends' IDs never saved)
         page::SettingsOwnerPreview(true);   // the "get" button row is the owner's only
         Settings keep = TheApp().s; g_draft = keep;
         g_page = page::kSettings; page::SettingsTab(9);
@@ -1163,7 +1192,7 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
         Log("uishots: text box %s", waited && g_draft.discord_url == keep.discord_url + L"123" ? "kept the typing and saved it on Enter" : "FAILED to keep the typing");
         TheApp().Apply(keep); g_draft = keep; page::SettingsTab(0); page::SettingsOwnerPreview(false);
     }
-    {   // dragging a slider: the value follows, and is saved once it's let go (in 0.3.2 this one snapped back)
+    if (theme < 0 && only.empty()) {   // dragging a slider: the value follows, and is saved once it's let go (in 0.3.2 this one snapped back)
         Settings keep = TheApp().s; TheApp().s.clip_sound_vol = 70; g_draft = TheApp().s;
         g_page = page::kSettings; page::SettingsTab(1);
         g_ui.mx = g_ui.my = 0; g_ui.down = true; g_ui.active = Ui::Id(L"a-csvol"); shoot(L"slider_held", 2);
@@ -1175,7 +1204,7 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
     {   // the clip bot section, as only the owner's PC shows it
         g_page = page::kSettings; page::SettingsTab(9); page::SettingsOwnerPreview(true);
         SetWindowPos(g_wnd, nullptr, 0, 0, 1320, 1200, SWP_NOMOVE | SWP_NOZORDER);   // the whole section
-        shoot(L"settings_discord_owner", 1);
+        shoot(L"settings_discord_owner", 6);
         SetWindowPos(g_wnd, nullptr, 0, 0, 1320, 860, SWP_NOMOVE | SWP_NOZORDER);
         page::SettingsOwnerPreview(false); page::SettingsTab(0);
     }
@@ -1183,13 +1212,31 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
         InputStyle saved = TheApp().s.input; TheApp().s.input.keys = TheApp().s.input.mouse = true;   // the page follows the live settings
         SetWindowPos(g_wnd, nullptr, 0, 0, 1320, 1900, SWP_NOMOVE | SWP_NOZORDER);
         g_page = page::kSettings; page::SettingsTab(5); shoot(L"settings_overlay_input", 8);
-        g_ui.mx = 1150; g_ui.my = 560;   // the colour picker, opened for the background (it has the opacity slider)
-        page::ColorPickerOpen(g_ui, &TheApp().s.input.bg, &TheApp().s.input.bg_op); shoot(L"color_picker", 4); page::ColorPickerClose(g_ui);
+        g_ui.mx = 1150; g_ui.my = 560;   // the colour picker
+        page::ColorPickerOpen(g_ui, &TheApp().s.input.press); shoot(L"color_picker", 4); page::ColorPickerClose(g_ui);
         SetWindowPos(g_wnd, nullptr, 0, 0, 1320, 860, SWP_NOMOVE | SWP_NOZORDER);
         TheApp().s.input = saved; page::SettingsTab(0);
     }
+    for (float dpi : {96.f, 144.f, 192.f}) {   // titles, short to long, at three display scales; then one growing
+        g_ui.test_dpi = dpi; g_ui.Resize();
+        g_test_page = [](Ui& u) {
+            float y = 70;
+            for (auto t : {L"Go", L"Audio", L"Overlay", L"Appearance", L"Clips & storage", L"Every setting for this one game"}) {
+                page::TitleText(u, {130, y, 560, 46}, t, kTitle, u.th.text, Ui::Id(t, 5)); y += 84;
+                if (u.Dpi() > 150 && y > 300) break;
+            }
+            if (u.Dpi() < 150) { page::TitleText(u, {620, 90, 560, 78}, L"Listening.", kDisplay, u.th.text, Ui::Id(L"t1")); page::TitleText(u, {620, 240, 600, 78}, L"Rolling 12:04", kDisplay, u.th.text, Ui::Id(L"t2")); }
+        };
+        shoot(L"titles_" + std::to_wstring((int)dpi), 2);
+        g_ui.test_dpi = 0; g_ui.Resize(); g_test_page = nullptr;
+    }
+    g_still = false; g_page = page::kSettings; page::SettingsTab(5); g_page_t0 = 0;
+    for (int f = 1; f <= 5; f++) shoot(L"title_grow_" + std::to_wstring(f), 3);
+    g_ui.mx = 45; for (int f = 0; f < 4; f++) { g_ui.my = 94.f + 50 * f; shoot(L"icon_hover_" + std::to_wstring(f), 4); }   // each sidebar icon pointed at
+    g_ui.mx = g_ui.my = -1; for (int f = 0; f < 14; f++) shoot(L"icons_over_time_" + std::to_wstring(f), 1);
+    g_still = true; page::SettingsTab(0);
     g_page = page::kHome; g_opened_ms = NowMs() - 2900; shoot(L"splash", 2); g_opened_ms = 0;   // the startup screen, bouquet in bloom and the name decoded
-    for (int t = 1; t <= 2; t++) {   // the koi and eye themes: their splash and Home
+    for (int t = 1; t <= 2 && theme < 0; t++) {   // the koi and eye themes: their splash and Home
         int was = TheApp().s.ui_theme; TheApp().s.ui_theme = t; g_shown_theme = t; g_logo.Reset(); FreeSplash();
         g_opened_ms = NowMs() - 2900; shoot(L"splash_theme" + std::to_wstring(t), 2); g_opened_ms = 0;
         shoot(L"home_theme" + std::to_wstring(t), 6);
@@ -1217,7 +1264,7 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip) {
     mem(L"editor released");
     DestroyWindow(g_wnd);
     mem(L"window closed");
-    for (int k = 1; k <= 2 && !clip.empty(); k++) {   // reopen: memory that grows each time is a leak, not a one-time cost
+    for (int k = 1; k <= 2 && !clip.empty() && theme < 0 && only.empty(); k++) {   // reopen: memory that grows each time is a leak, not a one-time cost
         g_wnd = CreateWindowExW(0, L"TAO.window", L"tone deaf", WS_OVERLAPPEDWINDOW, mr.left, mr.top, 1320, 860, nullptr, nullptr, inst, nullptr);
         if (!g_ui.Init(g_wnd)) break;
         g_page = page::kEditor; page::EditorOpen(clip);

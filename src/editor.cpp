@@ -4,6 +4,7 @@
 #include "library.h"
 #include <d2d1effects.h>
 #include <codecapi.h>
+#include <dxgi1_3.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <shlobj.h>
@@ -18,6 +19,14 @@ constexpr int kRate = 48000;
 HMONITOR WindowMonitor() { return MonitorFromWindow(FindWindowW(L"TAO.window", nullptr), MONITOR_DEFAULTTOPRIMARY); }
 
 std::wstring Lower(std::wstring s) { for (auto& c : s) c = towlower(c); return s; }
+
+// The graphics driver keeps the memory of what a device no longer uses for the next time: 60-90 MB after a clip, more with
+// every clip, and on integrated graphics that is ordinary RAM. This hands it back.
+static void GiveBack(ID3D11Device* d) {
+    ComPtr<ID3D11DeviceContext> c; ComPtr<IDXGIDevice3> x;
+    if (!d || FAILED(d->QueryInterface(IID_PPV_ARGS(&x)))) return;
+    d->GetImmediateContext(&c); c->Flush(); x->Trim();
+}
 
 // ------------------------------------------------------------ video reader: one source file -> BGRA frames
 // Hardware decoding through a D3D11 device manager; Windows' video processor converts to RGB32 (and scales when
@@ -36,14 +45,35 @@ static void DecodeDevice(ComPtr<ID3D11Device>* dev, ComPtr<IMFDXGIDeviceManager>
     *dev = d; *mgr = g;
 }
 
+// Are the clip's frames stored in the order they are shown? tone deaf's own always are; other apps' often aren't (B-frames).
+// Looks at the first 120 packets, a few ms, nothing is decoded.
+static bool InOrder(const std::wstring& path) {
+    const DWORD v = MF_SOURCE_READER_FIRST_VIDEO_STREAM;
+    ComPtr<IMFSourceReader> r;
+    if (FAILED(MFCreateSourceReaderFromURL(path.c_str(), nullptr, &r))) return false;
+    r->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE); r->SetStreamSelection(v, TRUE);
+    LONGLONG last = -1;
+    for (int n = 0; n < 120; n++) {
+        DWORD idx, fl; LONGLONG ts; ComPtr<IMFSample> s;
+        if (FAILED(r->ReadSample(v, 0, &idx, &fl, &ts, &s))) return false;
+        if (fl & MF_SOURCE_READERF_ENDOFSTREAM) break;
+        if (!s) continue;
+        if (ts < last) return false;
+        last = ts;
+    }
+    return last >= 0;
+}
+
 class VReader {
 public:
+    ~VReader() { if (r_) { cur_smp_.Reset(); next_smp_.Reset(); r_.Reset(); GiveBack(dev_.Get()); } }
     bool Open(const std::wstring& path, int want_w) {
         path_ = path;
         if (!dev_) DecodeDevice(&dev_, &mgr_);
         ComPtr<IMFAttributes> a; MFCreateAttributes(&a, 4);
         a->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
         a->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+        if (InOrder(path)) a->SetUINT32(MF_LOW_LATENCY, TRUE);   // no spare frames for putting them in order: about 30 MB less at 1080p 90 fps
         if (mgr_) a->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, mgr_.Get());
         if (FAILED(MFCreateSourceReaderFromURL(path.c_str(), a.Get(), &r_))) {
             a->DeleteItem(MF_SOURCE_READER_D3D_MANAGER);   // some drivers: fall back to software decode
@@ -69,23 +99,41 @@ public:
             ow = (int)w; oh = (int)h;
         }
         w_ = ow; h_ = oh;
-        cur_pts_ = -1; next_.clear(); next_pts_ = -1; eos_ = false;
+        cur_pts_ = -1; next_pts_ = -1; eos_ = false;
         return true;
     }
     // Frame shown at source time s (seconds). Decodes forward; seeks if s jumped back or far ahead.
     bool At(double s, std::vector<uint8_t>* out) {
         if (!r_) return false;
+        pos_ = -1; going_ = false;   // (the filmstrip has to find its place again)
         double fdur = 1.0 / fps_;
         if (cur_pts_ < 0 || s < cur_pts_ - fdur * 0.5 || s > cur_pts_ + 1.5) Seek(s);
         while (!eos_) {
             if (next_pts_ < 0 && !ReadOne()) break;
             if (next_pts_ > s + fdur * 0.5) break;           // next frame is in the future: keep the current one
-            cur_.swap(next_); cur_pts_ = next_pts_; next_pts_ = -1;
+            cur_smp_ = std::move(next_smp_); cur_pts_ = next_pts_; next_pts_ = -1;
         }
-        if (cur_.empty() && next_pts_ >= 0) { cur_.swap(next_); cur_pts_ = next_pts_; next_pts_ = -1; }
+        if (cur_pts_ < 0 && next_pts_ >= 0) { cur_smp_ = std::move(next_smp_); cur_pts_ = next_pts_; next_pts_ = -1; }
+        if (cur_smp_) Fetch(cur_smp_, &cur_);            // only the frame that is shown (a 90 fps clip has 30 a second that aren't)
         if (cur_.empty()) return false;
         *out = cur_;
         return true;
+    }
+    // For the filmstrip: works toward a frame at most `off` seconds before s (or just after it), a few frames a call, so the
+    // player can answer a click in between. 1: got it, 0: call again, -1: there is none. A seek starts at the key frame before
+    // s; in a clip with few of those (an export) that would go over the same stretch every time, so then it reads on instead.
+    int Near(double s, double off, std::vector<uint8_t>* out) {
+        if (!r_) return -1;
+        bool seek = !going_ && (pos_ < 0 || s < pos_ || hop_);
+        if (seek) Seek(s);
+        going_ = true;
+        for (int n = 0; n < 10; n++) {
+            if (!ReadOne()) { going_ = false; return -1; }
+            if (seek && n == 0) hop_ = next_pts_ > pos_ || s - next_pts_ < 2;
+            pos_ = next_pts_;
+            if (pos_ >= s - off) { going_ = false; next_pts_ = -1; return Fetch(next_smp_, out) ? 1 : -1; }
+        }
+        return 0;
     }
     int W() const { return w_; }
     int H() const { return h_; }
@@ -96,45 +144,55 @@ private:
     void Seek(double s) {
         PROPVARIANT pv; PropVariantInit(&pv); pv.vt = VT_I8; pv.hVal.QuadPart = (LONGLONG)(std::max(0.0, s) * 1e7);
         r_->SetCurrentPosition(GUID_NULL, pv);
-        cur_.clear(); cur_pts_ = -1; next_pts_ = -1; eos_ = false;
+        cur_.clear(); cur_smp_.Reset(); next_smp_.Reset(); cur_pts_ = -1; next_pts_ = -1; eos_ = false;
     }
-    bool ReadOne() {
+    bool ReadOne() {   // decodes the next frame; its picture stays on the graphics card until Fetch
         for (int tries = 0; tries < 64; tries++) {
             DWORD idx, fl; LONGLONG ts; ComPtr<IMFSample> smp;
             if (FAILED(r_->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &idx, &fl, &ts, &smp))) { eos_ = true; return false; }
             if (fl & MF_SOURCE_READERF_ENDOFSTREAM) { eos_ = true; return false; }
             if (fl & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
+                if (cur_smp_) Fetch(cur_smp_, &cur_);   // still the old size
                 ComPtr<IMFMediaType> ct; r_->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &ct);
                 UINT32 w, h; if (ct && SUCCEEDED(MFGetAttributeSize(ct.Get(), MF_MT_FRAME_SIZE, &w, &h))) { w_ = (int)w; h_ = (int)h; }
             }
             if (!smp) continue;
-            ComPtr<IMFMediaBuffer> b; smp->ConvertToContiguousBuffer(&b);
-            if (!b) continue;
-            next_.resize((size_t)w_ * h_ * 4);
-            ComPtr<IMF2DBuffer> b2; BYTE* line = nullptr; LONG pitch = 0;
-            if (SUCCEEDED(b.As(&b2)) && SUCCEEDED(b2->Lock2D(&line, &pitch))) {
-                for (int y = 0; y < h_; y++) memcpy(&next_[(size_t)y * w_ * 4], line + (LONG)y * pitch, (size_t)w_ * 4);
-                b2->Unlock2D();
-            } else {
-                BYTE* d; DWORD len;
-                if (FAILED(b->Lock(&d, nullptr, &len))) continue;
-                memcpy(next_.data(), d, std::min<size_t>(len, next_.size()));
-                b->Unlock();
-            }
-            for (size_t i = 3; i < next_.size(); i += 4) next_[i] = 255;   // RGB32's 4th byte is undefined: make it opaque
-            next_pts_ = ts / 1e7;
+            ComPtr<IMFMediaBuffer> b; BYTE* d; DWORD len;   // now and then wait for the graphics card, or frames pile up in memory (+80 MB)
+            if (++unfetched_ % 4 == 0 && SUCCEEDED(smp->GetBufferByIndex(0, &b)) && SUCCEEDED(b->Lock(&d, nullptr, &len))) b->Unlock();
+            next_smp_ = std::move(smp); next_pts_ = ts / 1e7;
             return true;
         }
         return false;
+    }
+    bool Fetch(ComPtr<IMFSample>& smp, std::vector<uint8_t>* px) {   // copies a decoded frame's picture to memory and lets go of it
+        ComPtr<IMFMediaBuffer> b; smp->ConvertToContiguousBuffer(&b); smp.Reset();
+        unfetched_ = 0;
+        if (!b) return false;
+        px->resize((size_t)w_ * h_ * 4);
+        ComPtr<IMF2DBuffer> b2; BYTE* line = nullptr; LONG pitch = 0;
+        if (SUCCEEDED(b.As(&b2)) && SUCCEEDED(b2->Lock2D(&line, &pitch))) {
+            for (int y = 0; y < h_; y++) memcpy(&(*px)[(size_t)y * w_ * 4], line + (LONG)y * pitch, (size_t)w_ * 4);
+            b2->Unlock2D();
+        } else {
+            BYTE* d; DWORD len;
+            if (FAILED(b->Lock(&d, nullptr, &len))) return false;
+            memcpy(px->data(), d, std::min<size_t>(len, px->size()));
+            b->Unlock();
+        }
+        for (size_t i = 3; i < px->size(); i += 4) (*px)[i] = 255;   // RGB32's 4th byte is undefined: make it opaque
+        return true;
     }
     std::wstring path_;
     ComPtr<ID3D11Device> dev_;
     ComPtr<IMFDXGIDeviceManager> mgr_;
     ComPtr<IMFSourceReader> r_;
-    std::vector<uint8_t> cur_, next_;
+    std::vector<uint8_t> cur_;
+    ComPtr<IMFSample> cur_smp_, next_smp_;   // decoded, picture not fetched yet
     double cur_pts_ = -1, next_pts_ = -1, fps_ = 60;
     int w_ = 0, h_ = 0, src_w_ = 0, src_h_ = 0;
     bool eos_ = false;
+    double pos_ = -1; bool hop_ = true, going_ = false;   // Near: where it is, whether seeking pays, whether it's on its way to a frame
+    unsigned unfetched_ = 0;
 };
 
 // ------------------------------------------------------------ audio reader: one audio stream -> float stereo 48 kHz
@@ -519,9 +577,74 @@ void Player::Close() {
     std::vector<uint8_t>().swap(fa_); std::vector<uint8_t>().swap(fb_);
 }
 
+// Timeline filmstrips: 40 small frames spread over a clip. The player makes them, one at a time while it has nothing else to
+// do, with the decoder it already has: a second one costs about 100 MB more.
+using Readers = std::map<std::wstring, std::unique_ptr<VReader>>;
+struct StripJob { std::wstring path; double dur = 0; std::shared_ptr<Film> f = std::make_shared<Film>(); };
+static std::mutex g_strip_m;
+static std::map<std::wstring, StripJob> g_strips;                          // still being made
+static std::map<std::wstring, std::shared_ptr<const Film>> g_strips_done;
+
+static bool StripStep(const Project& p, Readers& readers) {   // true: there may be more to do
+    constexpr size_t kFrames = 40;
+    static std::mutex one; std::unique_lock<std::mutex> only(one, std::try_to_lock);   // one player at a time
+    if (!only) return false;
+    StripJob* j = nullptr; std::wstring key;
+    {
+        std::lock_guard<std::mutex> l(g_strip_m);
+        for (auto& [k, v] : g_strips) for (auto& s : p.segs) if (s.src == v.path) { j = &v; key = k; }   // (map entries stay put; only the player in here takes them out)
+    }
+    if (!j) return false;
+    Film& f = *j->f;
+    if (!readers.count(j->path)) {
+        readers.clear();
+        auto r = std::make_unique<VReader>();
+        if (r->Open(j->path, 960)) readers[j->path] = std::move(r); else f.frames.resize(kFrames);
+    }
+    if (f.frames.size() < kFrames) {
+        VReader& rd = *readers[j->path];
+        std::vector<uint8_t> px, small;
+        double gap = j->dur / kFrames;
+        int got = rd.Near((f.frames.size() + 0.5) * gap, gap, &px);
+        if (!got) return true;
+        bool ok = got > 0;
+        int sw = rd.W(), sh = rd.H(), step = std::max(1, sw / 192);
+        if (ok && !f.w) { f.w = sw / step; f.h = sh / step; }
+        if (ok && f.w == sw / step && f.h == sh / step && px.size() >= (size_t)sw * sh * 4) {   // every step-th pixel: plenty for a thumbnail
+            small.resize((size_t)f.w * f.h * 4);
+            for (int y = 0; y < f.h; y++)
+                for (int x = 0; x < f.w; x++) memcpy(&small[((size_t)y * f.w + x) * 4], &px[((size_t)y * step * sw + (size_t)x * step) * 4], 4);
+        }
+        f.frames.push_back(std::move(small));   // empty: that frame failed
+    }
+    if (f.frames.size() < kFrames) return true;
+    int good = 0; for (auto& fr : f.frames) good += !fr.empty();
+    Log("filmstrip: %d of %zu frames, %dx%d, source %.1f s", good, f.frames.size(), f.w, f.h, j->dur);
+    {
+        std::lock_guard<std::mutex> l(g_strip_m);
+        if (g_strips_done.size() >= 6) g_strips_done.clear();   // ~3 MB a strip: keep only the last few clips
+        g_strips_done[key] = j->f;
+        g_strips.erase(key);
+    }
+    if (AppReady()) TheApp().RunOnMain([] { MainWindowRefresh(); });
+    return true;
+}
+
+std::shared_ptr<const Film> Filmstrip(const std::wstring& path, double duration) {
+    if (duration < 0.5) return nullptr;   // length not known yet (the editor is still loading): ask again next frame
+    std::wstring key = FileKey(path);
+    std::lock_guard<std::mutex> l(g_strip_m);
+    auto it = g_strips_done.find(key);
+    if (it != g_strips_done.end()) return it->second;
+    auto& j = g_strips[key];
+    if (j.path.empty()) { j.path = path; j.dur = duration; }
+    return nullptr;
+}
+
 void Player::VideoLoop() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    std::map<std::wstring, std::unique_ptr<VReader>> readers;
+    Readers readers;
+    bool strip = false;   // busy with a filmstrip
     int64_t done_gen = -1, done_proj = -1;
     double done_t = -1;
     while (run_) {
@@ -529,16 +652,23 @@ void Player::VideoLoop() {
         {
             std::unique_lock<std::mutex> l(m_);
             if (!playing_ && done_gen == seek_gen_ && done_proj == proj_gen_)
-                cv_.wait_for(l, std::chrono::milliseconds(200), [&] { return !run_ || playing_ || done_gen != seek_gen_ || done_proj != proj_gen_; });
+                cv_.wait_for(l, std::chrono::milliseconds(strip ? 0 : 200), [&] { return !run_ || playing_ || done_gen != seek_gen_ || done_proj != proj_gen_; });
             if (!run_) break;
             p = p_; play = playing_; gen = seek_gen_; pg = proj_gen_;
             t = play ? t0_ + (Now100ns() - qpc0_) / 1e7 : t0_;
             if (play && t >= p.Duration()) { t0_ = p.Duration(); playing_ = false; seek_gen_++; t = t0_; play = false; }
         }
         if (p.segs.empty()) { done_gen = gen; done_proj = pg; continue; }
-        if (!play && done_gen == gen && done_proj == pg && std::fabs(done_t - t) < 1e-6) continue;
+        if (!play && done_gen == gen && done_proj == pg && std::fabs(done_t - t) < 1e-6) {
+            bool was = strip;
+            strip = StripStep(p, readers);
+            if (was && !strip) { readers.clear(); done_gen = -1; }   // finished: a fresh decoder (that one grew) shows the frame on screen again
+            continue;
+        }
         int second = -1; float mix = 0;
         int act = p.Active(std::min(t, p.Duration() - 0.001), &second, &mix);
+        for (auto it = readers.begin(); it != readers.end();)   // only the clips on screen keep a decoder
+            it = it->first == p.segs[act].src || (second >= 0 && it->first == p.segs[second].src) ? std::next(it) : readers.erase(it);
         std::vector<uint8_t> fa, fb; int aw = 0, ah = 0, bw = 0, bh = 0;
         double fps = 60;
         for (int pass = 0; pass < 2; pass++) {
@@ -557,7 +687,7 @@ void Player::VideoLoop() {
             std::lock_guard<std::mutex> l(m_);
             if (!fa.empty()) { fa_.swap(fa); faw_ = aw; fah_ = ah; }
             fb_.swap(fb); fbw_ = bw; fbh_ = bh;
-            fresh_ = true;
+            fresh_ = true; frames++;
         }
         if (on_frame) on_frame();
         done_gen = gen; done_proj = pg; done_t = t;
@@ -865,52 +995,6 @@ ExportSettings CompressSettings(double dur, int cw, int ch, double fps, double s
     xs.fps = pick.fps < sf ? pick.fps : 0;
     xs.kbps = kbps;
     return xs;
-}
-
-// Filmstrip for the editor's timeline: 40 small frames spread over the clip, decoded once in the background.
-std::shared_ptr<const Film> Filmstrip(const std::wstring& path, double duration) {
-    if (duration < 0.5) return nullptr;   // length not known yet (the editor is still loading): ask again next frame
-    static std::mutex m;
-    static std::map<std::wstring, std::shared_ptr<const Film>> cache;
-    static std::map<std::wstring, bool> busy;
-    std::wstring key = FileKey(path);
-    std::lock_guard<std::mutex> l(m);
-    auto it = cache.find(key);
-    if (it != cache.end()) return it->second;
-    if (!busy[key]) {
-        busy[key] = true;
-        std::thread([path, key, duration] {
-            CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-            auto f = std::make_shared<Film>();
-            struct { double duration; } si{duration};   // the editor already knows the length
-            VReader rd;
-            const int kFrames = 40;
-            if (si.duration > 0 && rd.Open(path, 192)) {
-                std::vector<uint8_t> px;
-                int step = 0, sw0 = 0;
-                for (int k = 0; k < kFrames; k++) {
-                    bool ok = rd.At((k + 0.5) * si.duration / kFrames, &px);
-                    int sw = rd.W(), sh = rd.H();
-                    if (ok && !step) { sw0 = sw; step = std::max(1, sw / 192); f->w = sw / step; f->h = sh / step; }
-                    if (!ok || sw != sw0 || px.size() < (size_t)sw * sh * 4) { f->frames.emplace_back(); continue; }
-                    std::vector<uint8_t> small((size_t)f->w * f->h * 4);   // every step-th pixel: plenty for a thumbnail
-                    for (int y = 0; y < f->h; y++)
-                        for (int x = 0; x < f->w; x++) memcpy(&small[((size_t)y * f->w + x) * 4], &px[((size_t)y * step * sw + (size_t)x * step) * 4], 4);
-                    f->frames.push_back(std::move(small));
-                }
-            }
-            int good = 0; for (auto& fr : f->frames) good += !fr.empty();
-            Log("filmstrip: %d of %zu frames, %dx%d, source %.1f s", good, f->frames.size(), f->w, f->h, si.duration);
-            CoUninitialize();
-            std::lock_guard<std::mutex> l2(m);
-            busy.erase(key);
-            if (cache.size() >= 6) cache.clear();   // ~3 MB a strip: keep only the last few clips
-            cache[key] = f;
-            if (AppReady()) TheApp().RunOnMain([] { MainWindowRefresh(); });
-        }).detach();
-    }
-    return nullptr;
 }
 
 // ============================================================ project files (cache\projects\<hash>.txt)

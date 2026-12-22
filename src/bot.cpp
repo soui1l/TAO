@@ -155,7 +155,7 @@ struct Parser {
 J ParseJson(const std::string& s, bool lean = false) { Parser ps{s.data(), s.data() + s.size(), lean}; return ps.Val(); }
 
 // ---------------------------------------------------------------- the clips, fresh from disk
-struct Clip { std::wstring path, name, game; int64_t mtime = 0; uint64_t size = 0; double dur = 0; bool fav = false; };
+struct Clip { std::wstring path, name, game; int64_t mtime = 0; uint64_t size = 0; double dur = 0; bool fav = false; int height = 0, fps = 0; };
 
 std::wstring GameOf(const std::wstring& name) {   // "Roblox 3" -> "Roblox" (tao's names)
     size_t sp = name.find_last_of(L' ');
@@ -182,7 +182,7 @@ std::vector<Clip> Clips() {
             c.mtime = ((int64_t)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
             c.size = ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
             auto it = lib.find(Low(p));
-            if (it != lib.end()) { c.game = it->second.game; c.fav = it->second.fav; c.dur = it->second.duration; }
+            if (it != lib.end()) { c.game = it->second.game; c.fav = it->second.fav; c.dur = it->second.duration; c.height = it->second.height; c.fps = (int)(it->second.fps + 0.5f); }
             if (c.game.empty()) c.game = GameOf(c.name);
             v.push_back(c);
         } while (FindNextFileW(h, &fd));
@@ -193,6 +193,15 @@ std::vector<Clip> Clips() {
     return v;
 }
 
+// The name a clip is uploaded under: plain letters, digits, - and _ (Discord changes anything else, and then the post's
+// "attachment://name" would point at nothing).
+std::string FileName(const Clip& c) {
+    std::string o;
+    for (wchar_t ch : c.name) if (ch < 128 && (isalnum(ch) || ch == L'-')) o += (char)ch; else if (!o.empty() && o.back() != '_') o += '_';
+    while (!o.empty() && o.back() == '_') o.pop_back();
+    std::wstring ext = Low(c.path.substr(c.path.find_last_of(L'.') + 1));
+    return (o.empty() ? "clip" : o.substr(0, 80)) + (ext == L"mp3" ? ".mp3" : ext == L"png" ? ".png" : ".mp4");   // a song preview, a match card, else a clip (shrunk copies are mp4 too)
+}
 std::wstring Dur(double s) { wchar_t b[16]; swprintf(b, 16, L"%d:%02d", (int)s / 60, (int)s % 60); return b; }
 std::wstring When(int64_t ft) {
     FILETIME f{(DWORD)ft, (DWORD)(ft >> 32)}, lf; SYSTEMTIME t, now; FileTimeToLocalFileTime(&f, &lf); FileTimeToSystemTime(&lf, &t); GetLocalTime(&now);
@@ -338,8 +347,9 @@ struct Bot {
         return Helper(L"--shrink \"" + in + L"\" \"" + out + L"\" " + std::to_wstring((long long)bytes), 300000) && FileSize(out) > 0;
     }
 
-    // Post a clip (shrunk first if it's over the limit). json: the message so far, without its closing brace.
-    bool Upload(const char* method, const std::string& path, const std::string& json, const Clip& clip, std::wstring* err) {
+    // Post a clip (shrunk first if it's over the limit). json: the message so far, without its closing brace. card: the same
+    // as one framed post with the video inside (ClipCard); if Discord won't take that, json with the video above it.
+    bool Upload(const char* method, const std::string& path, const std::string& json, const Clip& clip, std::wstring* err, std::string card = "") {
         for (int pass = 0; pass < 2 && !stop; pass++) {
             std::wstring file = clip.path, tmp;
             if (FileSize(file) > limit) {
@@ -348,20 +358,18 @@ struct Bot {
                 if (!Shrink(file, tmp, limit * 0.95)) { DeleteFileW(tmp.c_str()); *err = L"couldn't make it small enough for Discord"; return false; }
                 file = tmp;
             }
-            std::wstring safe = clip.name;
-            for (auto& c : safe) if (c < 32 || c == L'"' || c == L'\\') c = L'_';
-            std::wstring ext = Low(clip.path.substr(clip.path.find_last_of(L'.') + 1));
-            if (ext != L"mp3" && ext != L"png") ext = L"mp4";   // a song preview, a match card, else a clip (shrunk copies are mp4 too)
-            std::string fname = Js(U8(safe + L"." + ext));
+            std::string fname = FileName(clip), ext = fname.substr(fname.size() - 3);
+            fname = Js(fname);
             std::string head = std::string("--") + kBoundary + "\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n" +
-                               json + ",\"attachments\":[{\"id\":0,\"filename\":" + fname + "}]}\r\n--" + kBoundary +
-                               "\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=" + fname + "\r\nContent-Type: " + (ext == L"mp3" ? "audio/mpeg" : ext == L"png" ? "image/png" : "video/mp4") + "\r\n\r\n";
+                               (card.empty() ? json : card) + ",\"attachments\":[{\"id\":0,\"filename\":" + fname + "}]}\r\n--" + kBoundary +
+                               "\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=" + fname + "\r\nContent-Type: " + (ext == "mp3" ? "audio/mpeg" : ext == "png" ? "image/png" : "video/mp4") + "\r\n\r\n";
             std::string resp;
             uint64_t sent = FileSize(file);
             int code = Rest(method, path, head, &resp, file, std::string("\r\n--") + kBoundary + "--\r\n");
             if (!tmp.empty()) DeleteFileW(tmp.c_str());
             if (code >= 200 && code < 300) { Log("bot: posted %ls (%.1f MB)", clip.name.c_str(), sent / 1e6); return true; }
             if ((code == 413 || resp.find("40005") != std::string::npos) && limit > 11e6) { limit = 10e6; continue; }   // a smaller limit here
+            if (code == 400 && !card.empty()) { card.clear(); pass--; continue; }   // not the framed post: the plain one
             *err = code ? L"Discord answered " + std::to_wstring(code) : L"no connection to Discord";
             return false;
         }
@@ -387,6 +395,21 @@ std::string EmbedJson(const Embed& e) {   // within Discord's limits (256 / 4096
     return "{" + o + "}";
 }
 std::string Msg(const Embed& e) { return "{\"embeds\":[" + EmbedJson(e) + "],\"allowed_mentions\":{\"parse\":[]}"; }   // without its closing brace
+// A clip as one framed post (Discord's "Components V2"): name, the video, then game, length, quality and when it was saved.
+// The time is Discord's own, so everyone reads it in their time zone. Without its closing brace, like Msg.
+std::string ClipCard(const Clip& c) {
+    std::wstring info;
+    auto add = [&](const std::wstring& s) { if (!s.empty()) info += (info.empty() ? L"" : L" \u00b7 ") + s; };
+    if (c.game != c.name) add(Md(c.game));
+    if (c.dur > 0) add(Dur(c.dur));
+    if (c.height > 0) add(N(c.height) + L"p" + (c.fps > 0 ? N(c.fps) : L""));
+    if (c.mtime > 0) add(L"<t:" + N((double)(c.mtime / 10000000 - 11644473600LL)) + L":R>");
+    std::wstring name = c.name.substr(0, 200);
+    return "{\"flags\":32768,\"components\":[{\"type\":17,\"accent_color\":14890343,\"components\":["   // 0xE33567, the app's rose
+           "{\"type\":10,\"content\":" + Jw(L"### " + Md(name)) + "},"
+           "{\"type\":12,\"items\":[{\"media\":{\"url\":" + Js("attachment://" + FileName(c)) + "},\"description\":" + Jw(name) + "}]}" +
+           (info.empty() ? "" : ",{\"type\":10,\"content\":" + Jw(L"-# " + info) + "}") + "]}],\"allowed_mentions\":{\"parse\":[]}";
+}
 std::string Oops(const std::wstring& t) { Embed e; e.desc = t; return Msg(e) + "}"; }
 
 struct Reply { Embed e; Clip clip; bool priv = false, temp = false; };   // clip.path set: post that file (temp: delete it after); priv: only the asker sees it (/ commands)
@@ -1037,9 +1060,9 @@ Reply Do(Bot& b, const std::string& user, const BotCmd& c, bool slash) {
     if (c.name == L"roblox") return Roblox(b, c.arg);
     if (c.name == L"music") return Music(b, c.arg);
     if (c.name == L"link") {
-        if (!BotLinkCodeOk(c.arg)) return Say(L"That's not a link code. In tone deaf: Settings > Discord, turn on \"Post my clips with the tone deaf bot\" and copy the code it shows.");
+        if (!BotLinkCodeOk(c.arg)) return Say(L"That link code isn't complete. In tone deaf: Settings > Discord, turn on \"Post my clips with the tone deaf bot\" and copy the code it shows.");
         LinkSave(user, U8(c.arg));
-        return Say(L"Linked. `/p`, `/list` and `/game` now post the clips from your tone deaf. Keep it running.");
+        return Say(L"Linked. From now on `/link` and a clip name posts that clip from your tone deaf. `/list` and `/game` work too. Keep it running.");
     }
     if (c.name == L"cmds") {
         Reply r = Say(L"**Clips**\n`" + pre + L"p name` post a clip (no name: your newest)\n`" + pre + L"list words` find clips, then `" + pre + L"p 2`\n`" + pre +
@@ -1048,7 +1071,7 @@ Reply Do(Bot& b, const std::string& user, const BotCmd& c, bool slash) {
                       (slash ? L"dl history" : L"dl") + L" name` last 10 Deadlock matches (Steam name, ID or profile link)\n`" + pre +
                       L"dl profile name` rank, win rate, heroes\n`" + pre + L"dl match name` both teams of the last match\n`" + pre +
                       L"roblox name` avatar and profile link\n\n**Music**\n`" + pre + L"music song` a song with a preview to play (no name: a random one)\n\n" +
-                      L"**Your own clips**\n`/link code` links your tone deaf, then `/p`, `/list` and `/game` post the clips on your PC");
+                      L"**Your own clips**\n`/link clip name` post a clip from your own tone deaf. The first time, `/link` the code from its Settings > Discord");
         r.e.title = L"tone deaf bot";
         return r;
     }
@@ -1110,6 +1133,16 @@ Reply Do(Bot& b, const std::string& user, const BotCmd& c, bool slash) {
     return Say(L"Unknown command. Try `" + pre + L"cmds`");
 }
 
+// A link code, or what's left of one (cut short, in quotes): never taken for a clip name, which would put the secret in the chat.
+bool CodeLike(const std::wstring& arg) {
+    std::wstring s = Low(arg);
+    for (size_t at = 0; (at = s.find(L"td", at)) != std::wstring::npos; at++) {
+        size_t n = 0; while (at + 2 + n < s.size() && iswxdigit(s[at + 2 + n])) n++;
+        if (n >= 10) return true;
+    }
+    return false;
+}
+
 bool ReadInteraction(const J& d, std::string* user, BotCmd* c) {
     *user = d["member"]["user"]["id"].s;
     if (user->empty()) *user = d["user"]["id"].s;
@@ -1120,6 +1153,7 @@ bool ReadInteraction(const J& d, std::string* user, BotCmd* c) {
         else c->arg = Trim(W(o["value"].s));
     }
     if (!view.empty() && view != L"history") c->arg = view + L" " + c->arg;
+    if (c->name == L"link" && !CodeLike(c->arg)) c->name = L"p";   // "/link clutch": the same as "/p clutch", with the same rules about whose clips
     return !user->empty() && !c->name.empty();
 }
 
@@ -1153,7 +1187,7 @@ void Relay(std::shared_ptr<Bot> b, const std::string& code, const std::string& u
     if (b->Web("https://ntfy.sh/" + code, &out, "Cache: no\r\nFirebase: no\r\n", ask) == 200) {
         b->Wait(20000);
         if (b->stop) return;
-        if (b->Rest("GET", edit, "", &out) == 200) { J m = ParseJson(out); if (!m["embeds"].a.empty() || !m["attachments"].a.empty()) return; }
+        if (b->Rest("GET", edit, "", &out) == 200) { J m = ParseJson(out); if (!m["embeds"].a.empty() || !m["attachments"].a.empty() || !m["components"].a.empty()) return; }
     }
     b->Rest("PATCH", edit, Oops(L"Couldn't reach your tone deaf. Make sure it's running with \"Post my clips with the tone deaf bot\" on (Settings > Discord)."));
 }
@@ -1170,7 +1204,7 @@ void OnRelay(std::shared_ptr<Bot> b, J ask) {
     Embed wait = r.e; wait.footer = L"Uploading...";   // shows at once: the bot is waiting to hear from this PC
     b->Rest("PATCH", edit, Msg(wait) + "}");
     std::wstring err;
-    if (!b->Upload("PATCH", edit, msg, r.clip, &err)) b->Rest("PATCH", edit, Oops(L"Couldn't post " + Md(r.clip.name) + L": " + err));
+    if (!b->Upload("PATCH", edit, msg, r.clip, &err, ClipCard(r.clip) + ",\"embeds\":[]")) b->Rest("PATCH", edit, Oops(L"Couldn't post " + Md(r.clip.name) + L": " + err));   // embeds: the "Uploading..." card has to go
 }
 
 // The friend's side: one long request to ntfy.sh that hears the bot's messages as they come (a line of JSON each,
@@ -1211,14 +1245,16 @@ void OnInteraction(std::shared_ptr<Bot> b, J d) {
     BotCmd c;
     if (!ReadInteraction(d, &user, &c)) return;
     int type = (int)d["type"].n;
-    bool ok = !OwnerOnly(c) || b->Allowed(user), slow = Slow(c);   // /val, /dl, /roblox, /music, /cmds, /link: anyone
+    // /val, /dl, /roblox, /music, /cmds and linking: anyone. Suggestions are this PC's clip names, so never for others.
+    bool ok = (type != 4 && !OwnerOnly(c)) || b->Allowed(user), slow = Slow(c);
     if (type == 4) { b->Rest("POST", cb, "{\"type\":8,\"data\":{\"choices\":" + (ok ? Choices(d) : std::string("[]")) + "}}"); return; }
     if (type != 2) return;
     if (!ok) {   // someone else's /p: their own tone deaf posts it, if they've linked it
         std::string code = LinkOf(user);
         if (code.empty()) {
-            b->Rest("POST", cb, "{\"type\":4,\"data\":" + Msg(Say(L"Your clips are on your PC. Install tone deaf, turn on \"Post my clips with the tone deaf bot\" "
-                L"(Settings > Discord), then type `/link` with the code it shows. /val, /dl, /roblox and /music work for everyone.").e) + ",\"flags\":64}}");
+            b->Rest("POST", cb, "{\"type\":4,\"data\":" + Msg(Say(L"Your clips are on your PC, so link it first (once): install tone deaf, turn on \"Post my clips with the tone deaf bot\" "
+                L"(Settings > Discord) and type `/link` with the code it shows. After that, `/link` and a clip name posts that clip. "
+                L"/val, /dl, /roblox and /music work for everyone.").e) + ",\"flags\":64}}");
             return;
         }
         b->Rest("POST", cb, "{\"type\":5}");
@@ -1235,7 +1271,7 @@ void OnInteraction(std::shared_ptr<Bot> b, J d) {
     }
     if (!slow) b->Rest("POST", cb, "{\"type\":5}");   // "thinking..." while the clip uploads (Discord waits up to 15 minutes)
     std::wstring err;
-    if (!b->Upload("PATCH", edit, msg, r.clip, &err)) b->Rest("PATCH", edit, Oops(L"Couldn't post " + Md(r.clip.name) + L": " + err));
+    if (!b->Upload("PATCH", edit, msg, r.clip, &err, r.temp ? "" : ClipCard(r.clip))) b->Rest("PATCH", edit, Oops(L"Couldn't post " + Md(r.clip.name) + L": " + err));
     if (r.temp) DeleteFileW(r.clip.path.c_str());
 }
 
@@ -1244,10 +1280,10 @@ void OnMessage(std::shared_ptr<Bot> b, std::string channel, std::string id, std:
     std::string path = "/channels/" + channel + "/messages";
     b->Rest("POST", "/channels/" + channel + "/typing", "");   // "typing..." while it looks things up or uploads
     Reply r = Do(*b, user, c, false);
-    std::string msg = Msg(r.e) + ",\"message_reference\":{\"message_id\":\"" + id + "\",\"fail_if_not_exists\":false}";
+    std::string to = ",\"message_reference\":{\"message_id\":\"" + id + "\",\"fail_if_not_exists\":false}", msg = Msg(r.e) + to;
     if (r.clip.path.empty()) { b->Rest("POST", path, msg + "}"); return; }
     std::wstring err;
-    if (!b->Upload("POST", path, msg, r.clip, &err)) b->Rest("POST", path, Oops(L"Couldn't post " + Md(r.clip.name) + L": " + err));
+    if (!b->Upload("POST", path, msg, r.clip, &err, r.temp ? "" : ClipCard(r.clip) + to)) b->Rest("POST", path, Oops(L"Couldn't post " + Md(r.clip.name) + L": " + err));
     if (r.temp) DeleteFileW(r.clip.path.c_str());
 }
 
@@ -1267,7 +1303,7 @@ std::string Commands() {   // the / commands: in servers, the bot's DMs and grou
            cmd("dl", "Deadlock stats", sub("history", "Last 10 matches", steam) + "," + sub("profile", "Rank, win rate, heroes and more", steam) + "," + sub("match", "Both teams of the last match", steam)) + "," +
            cmd("roblox", "A Roblox avatar and profile link", opt("username", "Roblox username", true, false)) + "," +
            cmd("music", "Find a song with a preview (none: a random one)", opt("song", "Song name", false, false)) + "," +
-           cmd("link", "Link your tone deaf, so /p posts the clips on your PC", opt("code", "The code in tone deaf: Settings > Discord", true, false)) + "," +
+           cmd("link", "Post one of your own clips by name", opt("clip", "Clip name (the first time: the code in tone deaf, Settings > Discord)", true)) + "," +
            cmd("cmds", "What the bot can do", "") + "]";
 }
 
@@ -1467,6 +1503,14 @@ int BotScore(const std::wstring& name, const std::wstring& query) {
     return i == q.size() ? 200 : 0;
 }
 
+std::string BotClipCard(const std::wstring& name, const std::wstring& game, double dur, int height, int fps, int64_t mtime) {
+    Clip c; c.path = L"x.mp4"; c.name = name; c.game = game; c.dur = dur; c.height = height; c.fps = fps; c.mtime = mtime;
+    J j = ParseJson(ClipCard(c) + "}");   // read back: it has to be sound JSON
+    const J& box = j["components"].a.empty() ? J::None() : j["components"].a[0];
+    std::string o = std::to_string((int)j["flags"].n);
+    for (auto& p : box["components"].a) o += "|" + (p["type"].n == 12 && !p["items"].a.empty() ? p["items"].a[0]["media"]["url"].s : p["content"].s);
+    return o;
+}
 bool BotReadInteraction(const std::string& json, std::wstring* user, BotCmd* c) {
     std::string u;
     bool ok = ReadInteraction(ParseJson(json), &u, c);
