@@ -178,7 +178,7 @@ static int Uninstall() {
     }
     // Only files tone deaf itself creates (and the tao names from before 0.2.1); the folder goes only if nothing else is left (e.g. a Clips fallback folder stays).
     for (const wchar_t* f : {L"tone-deaf.exe", L"tone-deaf.ini", L"tone-deaf.log", L"tone-deaf.old.log", L"TAO.exe", L"tao.ini", L"tao.log", L"tao.old.log", L"library.db", L"wgc.json"}) DeleteFileW((g_dir + L"\\" + f).c_str());
-    for (const wchar_t* f : {L"clip-sound.*", L"banner.*", L"*hook_*.dll", L"cache"}) Remove(f);
+    for (const wchar_t* f : {L"clip-sound.*", L"banner.*", L"*hook_*.dll", L"cache", L"riot"}) Remove(f);
     std::wstring self = g_dir + L"\\uninstall.exe";   // the copy that started this one may still be closing
     for (int i = 0; i < 50 && !DeleteFileW(self.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND; i++) Sleep(100);
     RemoveDirectoryW(g_dir.c_str());

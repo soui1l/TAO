@@ -363,6 +363,8 @@ int SelfTest(App& a, const std::wstring& out) {
             DeleteFileW((base + L".req").c_str()); DeleteFileW((base + L".json").c_str());
             check(crc == 0 && strstr(ans, "Type a Steam name"), "clip bot: the card helper process answers", crc);
         }
+        check(!WebSignInHere() || WebSignIn(L"https://example.invalid/done#access_token=ok", L"https://example.invalid/done#", T + L"tao_selftest_browser", nullptr, 20000).ends_with(L"#access_token=ok"),
+              "clip bot: Windows' own browser opens for the Riot sign-in and hands over the address it ends on (no site is opened)", 0);
         std::vector<std::wstring> names = {L"nagi1", L"nagi", L"Roblox Game Client 2", L"3v1", L"bangbangchiken"};
         auto pick = [&](const std::wstring& q) { std::wstring top; int ts = 0; for (auto& n : names) { int s = BotScore(n, q); if (s > ts) { ts = s; top = n; } } return top; };
         check(pick(L"nagi") == L"nagi" && pick(L"game client") == L"Roblox Game Client 2" && pick(L"RGC2") == L"Roblox Game Client 2" &&
@@ -387,7 +389,7 @@ int SelfTest(App& a, const std::wstring& out) {
         std::string srv = BotServerTest();
         if (!srv.empty()) Log("server test: %s", srv.c_str());
         check(srv.empty() && BotPurgeCount(L"") == 500 && BotPurgeCount(L"50") == 50 && BotPurgeCount(L"9999") == 500 && !BotPurgeCount(L"0") && !BotPurgeCount(L"-5") && !BotPurgeCount(L"all"),
-              "clip bot: ,purge and ,remove delete what they should, only for the owner; ,gif only opens Discord's files", 0);
+              "clip bot: ,purge, ,remove and ,ping do what they should, only for the owner; ,gif only opens Discord's files", 0);
         std::wstring blob = BotProtectToken(L"MTU4.abc.def");
         check(blob.rfind(L"dpapi:", 0) == 0 && blob.find(L"MTU4") == std::wstring::npos && BotUnprotectToken(blob) == "MTU4.abc.def", "clip bot: the token is stored encrypted and reads back", 0);
         std::wstring out = T + L"tao_selftest_shrink.mp4";

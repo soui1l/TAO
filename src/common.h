@@ -145,6 +145,9 @@ std::wstring BotProtectToken(const std::wstring& token);    // -> what goes in t
 std::string BotUnprotectToken(const std::wstring& blob);
 int ShrinkClip(const std::wstring& in, const std::wstring& out, double limit_bytes);   // TAO.exe --shrink; 0 = done
 int MakeGif(const std::wstring& in, const std::wstring& out, double limit_bytes);      // tone-deaf.exe --gif (src/editor.cpp); 0 = done
+int BotRiotSignIn();                                                                   // tone-deaf.exe --riot: Riot's sign-in page in a window; 0 = signed in
+bool WebSignInHere();                                                                  // src/webview.cpp: this PC has the browser for it
+std::wstring WebSignIn(const std::wstring& url, const std::wstring& done, const std::wstring& profile, const wchar_t* title, DWORD ms);
 struct BotCmd { std::wstring name, arg; };
 bool BotParse(const std::wstring& text, BotCmd* out);       // ",p clutch" -> {p, clutch}
 int BotScore(const std::wstring& name, const std::wstring& query);   // 0 = no match, higher = better
@@ -155,10 +158,10 @@ std::wstring BotValLine(const std::string& match_json, const std::string& puuid)
 bool BotDlId(const std::wstring& arg, std::wstring* who, std::wstring* view);       // ,dl [profile|match] "Steam name, ID or link"
 bool BotOwId(const std::wstring& arg, std::wstring* who, std::wstring* view);       // ,ow [profile|comp|heroes] "BattleTag, Steam name, ID or link"
 std::wstring BotDlLine(const std::string& history_json);                            // the newest Deadlock match as one line
-constexpr unsigned long long kBotRights = 268561424;   // what the bot asks for when it's added: see channels, send, embed links, attach files, read history, and manage messages, channels and roles
+constexpr unsigned long long kBotRights = 268692496;   // what the bot asks for when it's added: see channels, send, embed links, attach files, read history, manage messages, channels and roles, and ping any role (,ping)
 int BotPurgeCount(const std::wstring& arg);                                         // ,purge [1-500]: how many, 0 = not a number
 bool BotBulkOk(const std::string& id, const std::string& now_id);                   // a message new enough for Discord to delete in bulk
-std::string BotServerTest();                                                        // self-test: ,purge ,remove ,gif on a pretend Discord; "" = passed
+std::string BotServerTest();                                                        // self-test: ,purge ,remove ,ping ,gif on a pretend Discord; "" = passed
 int BotCard(const std::wstring& base, const std::wstring& valorant_key_blob);       // tone-deaf.exe --card; 0 = done
 
 inline const wchar_t* kGetUrl = L"https://github.com/soui1l/tone-deaf";   // the Discord "get" button for everyone but the owner

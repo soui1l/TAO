@@ -664,6 +664,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         MFShutdown();
         return rc;
     }
+    if (mode == L"--riot") {   // the clip bot: sign in to Riot once, for the user's own Valorant shop, then exit
+        int rc = BotRiotSignIn();
+        MFShutdown();
+        return rc;
+    }
     if (mode == L"--card" && argc > 2) {   // the clip bot: look up and draw one stats card, then exit
         int rc = BotCard(argv[2], LoadSettings(g_dir + L"\\tone-deaf.ini").val_key);
         MFShutdown();
