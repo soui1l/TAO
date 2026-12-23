@@ -244,7 +244,7 @@ bool IsUser(const std::string& who, const std::string& owner, const std::vector<
 }
 
 struct Bot {
-    std::string token, app, me, owner;
+    std::string token, app, me, id, owner;   // me: its name, id: its account's
     std::atomic<bool> stop{false}, content{true};
     std::mutex m;                 // ws, owner, lists
     std::condition_variable cv;   // wakes waits when stopping
@@ -334,13 +334,23 @@ struct Bot {
         size_t h = url.find('/', 8);
         if (url.rfind("https://", 0) != 0 || h == std::string::npos) return 0;
         int code = 0;
-        HINTERNET c = WinHttpConnect(ses, W(url.substr(8, h - 8)).c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
+        std::string host = url.substr(8, h - 8);
+        INTERNET_PORT port = INTERNET_DEFAULT_HTTPS_PORT;
+        bool local = host.rfind("127.0.0.1:", 0) == 0;   // the Riot Client on this PC
+        if (local) { port = (INTERNET_PORT)atoi(host.c_str() + 10); host.resize(9); }
+        HINTERNET c = WinHttpConnect(ses, W(host).c_str(), port, 0);
         HINTERNET r = c ? WinHttpOpenRequest(c, body.empty() ? L"GET" : L"POST", W(url.substr(h)).c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
         FILE* f = to_file.empty() ? nullptr : _wfopen(to_file.c_str(), L"wb");
         if (r && (to_file.empty() || f)) {
             WinHttpSetTimeouts(r, 10000, 10000, 30000, 30000);
             DWORD dec = WINHTTP_DECOMPRESSION_FLAG_ALL, st = 0, sl = sizeof st;
             WinHttpSetOption(r, WINHTTP_OPTION_DECOMPRESSION, &dec, sizeof dec);   // Valorant matches come about 10x smaller
+            if (local) {   // it made its own certificate, and what's said to it stays on this PC
+                DWORD own = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
+                WINHTTP_PROXY_INFO direct{WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr};
+                WinHttpSetOption(r, WINHTTP_OPTION_SECURITY_FLAGS, &own, sizeof own); WinHttpSetOption(r, WINHTTP_OPTION_PROXY, &direct, sizeof direct);
+            }
+            if (local || host.ends_with(".a.pvp.net")) { DWORD off = WINHTTP_DISABLE_REDIRECTS; WinHttpSetOption(r, WINHTTP_OPTION_DISABLE_FEATURE, &off, sizeof off); }   // a Riot login never follows a link elsewhere
             std::wstring hd = W(hdr + (body.empty() ? "" : "Content-Type: application/json\r\n"));
             if (WinHttpSendRequest(r, hd.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : hd.c_str(), hd.empty() ? 0 : (DWORD)-1, (LPVOID)body.data(), (DWORD)body.size(), (DWORD)body.size(), 0) &&
                 WinHttpReceiveResponse(r, nullptr) &&
@@ -407,7 +417,7 @@ struct Bot {
 };
 
 // ---------------------------------------------------------------- replies: every answer is an embed (a card)
-struct Embed { std::wstring author, icon, title, url, desc, thumb, image, footer; std::string raw; };   // raw: already JSON (from the card helper)
+struct Embed { std::wstring author, icon, title, url, desc, thumb, image, footer; std::string raw, tabs; };   // raw: already JSON (from the card helper), maybe several: {...},{...}; tabs: buttons under it, JSON too
 std::string EmbedJson(const Embed& e) {   // within Discord's limits (256 / 4096 characters)
     if (!e.raw.empty()) return e.raw;
     auto cut = [](const std::wstring& s, size_t n) { return Jw(s.size() > n ? s.substr(0, n - 1) + L"\u2026" : s); };
@@ -422,7 +432,7 @@ std::string EmbedJson(const Embed& e) {   // within Discord's limits (256 / 4096
     if (!e.footer.empty()) put("footer", "{\"text\":" + cut(e.footer, 2048) + "}");
     return "{" + o + "}";
 }
-std::string Msg(const Embed& e) { std::string j = EmbedJson(e); return "{\"embeds\":[" + (j == "{}" ? "" : j) + "],\"allowed_mentions\":{\"parse\":[]}"; }   // without its closing brace
+std::string Msg(const Embed& e) { std::string j = EmbedJson(e); return "{\"embeds\":[" + (j == "{}" ? "" : j) + "],\"allowed_mentions\":{\"parse\":[]}" + (e.tabs.empty() ? "" : ",\"components\":" + e.tabs); }   // without its closing brace
 // A clip as one framed post (Discord's "Components V2"): name, the video, then game, length, quality and when it was saved.
 // The time is Discord's own, so everyone reads it in their time zone. Without its closing brace, like Msg.
 std::string ClipCard(const Clip& c) {
@@ -741,21 +751,118 @@ bool MatchCard(Bot& b, const J& m, const std::string& puuid, const std::wstring&
     return DrawBoard(b, d, png);
 }
 
+// ",val shop": the shop, with a tab (a button under it) for each part. The bundles everyone sees are for anyone; the user's own daily
+// skins and accessories only for the user: Do picks the tab by who asks, OnInteraction checks who presses one.
+bool ShopTab(const std::wstring& arg, std::wstring* tab) {   // "shop [daily|accessories|featured]": also what a button sends. No tag, so never a player
+    std::wstring t = Low(Trim(arg));
+    if (t.rfind(L"shop", 0) != 0 || (t.size() > 4 && t[4] != L' ')) return false;
+    *tab = Trim(t.substr(4));
+    return tab->empty() || *tab == L"daily" || *tab == L"accessories" || *tab == L"featured";
+}
+std::string ShopTabs(const std::wstring& on) {
+    std::string o;
+    for (auto& x : {std::pair<const char*, const char*>{"daily", "Daily skins"}, {"accessories", "Accessories"}, {"featured", "Featured bundles"}})
+        o += (o.empty() ? "" : ",") + std::string("{\"type\":2,\"style\":") + (U8(on) == x.first ? "1" : "2") + ",\"label\":\"" + x.second + "\",\"custom_id\":\"shop " + x.first + "\"}";
+    return "[{\"type\":1,\"components\":[" + o + "]}]";
+}
+Reply ValShop(Bot& b, const J& shop) {
+    std::string cards;
+    int n = 0;
+    for (auto& s : shop["data"].a) {
+        if (n++ == 10) break;   // as many cards as Discord takes in a message
+        J info = ParseJson(Cached(b, "https://valorant-api.com/v1/bundles/" + s["bundle_uuid"].s));   // its name and art (a brand new one may not be there yet)
+        const std::string &name = info["data"]["displayName"].s, &more = info["data"]["displayNameSubText"].s;
+        bool set = s["whole_sale_only"].b;
+        std::vector<J> items = s["items"].a;
+        std::stable_sort(items.begin(), items.end(), [](auto& x, auto& y) { return x["base_price"].n > y["base_price"].n; });
+        Embed e;
+        e.title = name.empty() ? L"Featured bundle" : Md(W(name + (more.empty() ? "" : " " + more)));
+        e.image = W(info["data"]["displayIcon"].s);
+        e.desc = L"**" + N(s["bundle_price"].n) + L" VP** \u00b7 " + (set ? L"only as a set \u00b7 " : L"") + L"ends <t:" + N((double)_time64(nullptr) + s["seconds_remaining"].n) + L":R>\n";
+        for (auto& i : items) e.desc += L"\n" + Md(W(i["name"].s)) + (set || i["base_price"].n <= 0 ? L"" : L" \u00b7 " + N(i["base_price"].n) + L" VP");
+        cards += (cards.empty() ? "" : ",") + EmbedJson(e);
+    }
+    if (cards.empty()) return Say(L"No featured bundles in the Valorant shop right now.");
+    Reply r; r.e.raw = cards;
+    return r;
+}
+
+// The user's own part of the shop. Riot has no official way to ask, so this asks its shop server the way the game does, as the account
+// signed in to the Riot Client on this PC. The login goes to Riot and nowhere else, and is never saved or logged.
+J RiotLogin(Bot& b) {   // {accessToken, token, subject: the account's ID}; empty: the Riot Client isn't open or nobody is signed in
+    const wchar_t* dir = _wgetenv(L"LOCALAPPDATA");
+    std::string lock = ReadAll(std::wstring(dir ? dir : L"") + L"\\Riot Games\\Riot Client\\Config\\lockfile"), out;   // there while it's open: name:pid:port:password:protocol
+    std::vector<std::string> f(1);
+    for (char ch : lock) if (ch == ':') f.emplace_back(); else f.back() += ch;
+    if (f.size() < 5) return {};
+    std::string who = "riot:" + f[3];
+    char b64[256]; DWORD n = sizeof b64;
+    if (!CryptBinaryToStringA((const BYTE*)who.data(), (DWORD)who.size(), CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, b64, &n)) return {};
+    if (b.Web("https://127.0.0.1:" + f[2] + "/entitlements/v1/token", &out, "Authorization: Basic " + std::string(b64, n) + "\r\n") != 200) return {};
+    J me = ParseJson(out);
+    return me["accessToken"].s.empty() || me["token"].s.empty() || me["subject"].s.empty() ? J{} : me;
+}
+Reply MyCards(Bot& b, const J& store, bool extras) {   // the four daily skins, or the accessories (extras)
+    struct Kind { const char *id, *path; const wchar_t* name; };
+    static const Kind kinds[] = {{"d5f120f8-ff8c-4aac-92ea-f2b5acbe9475", "sprays/", L"Spray"}, {"dd3bf334-87f3-40bd-b043-682a57a8dc3a", "buddies/levels/", L"Gun buddy"},
+                                 {"3f296c07-64c3-494c-923b-fe692a4fa1bd", "playercards/", L"Player card"}, {"de7caa6b-adf7-4588-bbd1-143831e786c6", "playertitles/", L"Title"}};
+    const J& part = store[extras ? "AccessoryStore" : "SkinsPanelLayout"];
+    std::wstring left = L"leaves <t:" + N((double)_time64(nullptr) + part[extras ? "AccessoryStoreRemainingDurationInSeconds" : "SingleItemOffersRemainingDurationInSeconds"].n) + L":R>";
+    std::string cards;
+    for (auto& x : part[extras ? "AccessoryStoreOffers" : "SingleItemStoreOffers"].a) {
+        const J &o = extras ? x["Offer"] : x, &item = o["Rewards"].a.empty() ? J::None() : o["Rewards"].a[0];
+        Kind k{"", extras ? "" : "weapons/skinlevels/", extras ? L"Accessory" : L""};
+        if (extras) for (auto& y : kinds) if (item["ItemTypeID"].s == y.id) k = y;
+        J info = *k.path ? ParseJson(Cached(b, "https://valorant-api.com/v1/" + (k.path + (extras ? item["ItemID"].s : o["OfferID"].s)))) : J{};
+        const J& i = info["data"];
+        std::string name = i["displayName"].s;
+        if (!strcmp(k.path, "buddies/levels/")) {   // these have only an internal name ("Hypebeast2"): the buddy itself has the real one
+            J all = ParseJson(Cached(b, "https://valorant-api.com/v1/buddies"));
+            for (auto& y : all["data"].a) for (auto& l : y["levels"].a) if (l["uuid"].s == item["ItemID"].s) name = y["displayName"].s;
+        }
+        Embed e;
+        e.title = name.empty() ? (extras ? L"A new accessory" : L"A new skin") : Md(W(name));
+        if (extras) e.thumb = W(i["fullTransparentIcon"].s.empty() ? i["displayIcon"].s : i["fullTransparentIcon"].s); else e.image = W(i["displayIcon"].s);   // guns are wide, the rest is square
+        e.desc = (*k.name ? k.name + std::wstring(L" \u00b7 ") : L"") + (o["Cost"].o.empty() ? L"" : L"**" + N(o["Cost"].o[0].second.n) + (extras ? L" Kingdom Credits" : L" VP") + L"** \u00b7 ") + left;
+        cards += (cards.empty() ? "" : ",") + EmbedJson(e);
+    }
+    if (cards.empty()) return Say(L"Riot's shop didn't list anything here. Try again in a minute.");
+    Reply r; r.e.raw = cards;
+    return r;
+}
+Reply ValMine(Bot& b, const J& riot, std::string region, bool extras) {
+    if (region == "latam" || region == "br") region = "na";   // they share a server
+    if (region != "na" && region != "eu" && region != "ap" && region != "kr") return Say(L"Couldn't tell which region your Riot account is in.");   // it's part of the address the login goes to: nothing else gets in there
+    std::string out, version;
+    if (b.Web("https://valorant-api.com/v1/version", &out) == 200) version = ParseJson(out)["data"]["riotClientVersion"].s;
+    int code = b.Web("https://pd." + region + ".a.pvp.net/store/v3/storefront/" + riot["subject"].s, &out,
+                     "Authorization: Bearer " + riot["accessToken"].s + "\r\nX-Riot-Entitlements-JWT: " + riot["token"].s + "\r\nX-Riot-ClientVersion: " + version +
+                     "\r\nX-Riot-ClientPlatform: ew0KCSJwbGF0Zm9ybVR5cGUiOiAiUEMiLA0KCSJwbGF0Zm9ybU9TIjogIldpbmRvd3MiLA0KCSJwbGF0Zm9ybU9TVmVyc2lvbiI6ICIxMC4wLjE5MDQyLjEuMjU2LjY0Yml0IiwNCgkicGxhdGZvcm1DaGlwc2V0IjogIlVua25vd24iDQp9\r\n", "{}");
+    if (code == 400 || code == 401) return Say(L"Riot's shop didn't accept the login. Close the Riot Client and open it again, then try once more.");
+    if (code != 200) return Say(Failed(L"Riot's shop", code));
+    return MyCards(b, ParseJson(out), extras);
+}
+
 // ",val name#tag": the last 10 matches. ",val profile name#tag": rank, peak, win rate, KDA and the rest over those matches.
 // ",val match name#tag": the last match as a scoreboard. All as a picture saved to png (runs in the --card helper).
 Reply Val(Bot& b, const std::wstring& arg, bool slash, const std::wstring& png) {
-    std::wstring name, tag, view;
-    if (!BotValId(arg, &name, &tag, &view))
+    std::wstring name, tag, view, tab;
+    bool shop = ShopTab(arg, &tab), mine = shop && (tab == L"daily" || tab == L"accessories");
+    if (!shop && !BotValId(arg, &name, &tag, &view))
         return Say(slash ? L"Type the Riot ID with its tag, like `name#1234`" : L"Type the Riot ID with its tag: `,val name#1234`, `,val profile name#1234` or `,val match name#1234`");
     std::string key;
     { std::lock_guard<std::mutex> l(g_sm); key = Unprotect(g_valkey); }
     if (key.empty()) return Say(L"Valorant stats need a free HenrikDev API key: paste it in tone deaf, Settings > Discord > Clip bot.");
     std::string out, hdr = "Authorization: " + key + "\r\n", id = "/" + Url(name) + "/" + Url(tag), api = "https://api.henrikdev.xyz/valorant";
-    int code = b.Web(api + "/v1/account" + id, &out, hdr);
-    if (code == 404) return Say(L"No Valorant account called **" + Md(name) + L"#" + Md(tag) + L"**.");
+    J riot;
+    if (mine && (riot = RiotLogin(b)).t != J::Obj) return Say(L"Open the Riot Client on the PC tone deaf runs on and sign in, then press the tab again.");
+    int code = b.Web(api + (mine ? "/v1/by-puuid/account/" + riot["subject"].s : shop ? "/v2/store-featured" : "/v1/account" + id), &out, hdr);   // mine: for the region
+    if (code == 404 && !shop) return Say(L"No Valorant account called **" + Md(name) + L"#" + Md(tag) + L"**.");
     if (code == 401 || code == 403) return Say(L"The Valorant key doesn't work. Paste a new one in tone deaf (Settings > Discord).");
     if (code == 429) return Say(L"Too many Valorant lookups right now. Try again in a minute.");
     if (code != 200) return Say(Failed(L"the Valorant stats service", code));
+    if (mine) return ValMine(b, riot, ParseJson(out)["data"]["region"].s, tab == L"accessories");
+    if (shop) return ValShop(b, ParseJson(out));
     J acc = ParseJson(out), mmr, ms;
     const J& a = acc["data"];
     id = "/" + a["region"].s + id;
@@ -1224,7 +1331,7 @@ void Tell(Bot& b, const J& d, const std::wstring& t) {     // a / command's answ
     else b.Rest("POST", "/channels/" + d["channel_id"].s + "/messages", Oops(t));
 }
 std::wstring GiveRights(const Bot& b, const J& d) {   // the / menu offers these in every server, also where the bot isn't (or may not do this)
-    return L"[Give the bot the rights here](https://discord.com/oauth2/authorize?client_id=" + W(b.app) + L"&integration_type=0&scope=bot+applications.commands&permissions=268561424&guild_id=" + W(d["guild_id"].s) + L")";
+    return L"[Give the bot the rights here](https://discord.com/oauth2/authorize?client_id=" + W(b.app) + L"&integration_type=0&scope=bot+applications.commands&permissions=" + std::to_wstring(kBotRights) + L"&guild_id=" + W(d["guild_id"].s) + L")";
 }
 
 void Purge(Bot& b, const J& d, const BotCmd& c) {   // the newest messages above the command, then the command itself
@@ -1281,12 +1388,18 @@ void Remove(Bot& b, const J& d, const BotCmd& c) {   // every channel and role o
     auto chs = channels(); auto rls = roles(g["roles"]);
     if (!sure) return Tell(b, d, L"Couldn't get the list of channels from Discord. Nothing was deleted.");
     std::wstring what = L"**" + count(chs.size(), L"channel") + L"** and **" + count(rls.size(), L"role") + L"**";
-    unsigned long long can = 0;
-    if (b.Rest("GET", "/users/@me/guilds?limit=200", "", &out) == 200) for (auto& x : ParseJson(out).a) if (x["id"].s == guild) can = strtoull(x["permissions"].s.c_str(), nullptr, 10);
-    if (!(can & 8) && (can & 0x10000010) != 0x10000010)   // Administrator, or Manage Channels and Manage Roles
-        return Tell(b, d, L"The bot needs **Manage Channels** and **Manage Roles** in this server.\n" + GiveRights(b, d) + L", then drag its role to the top in Server Settings > Roles.");
+    unsigned long long can = strtoull(d["app_permissions"].s.c_str(), nullptr, 10);   // a / command says so itself
+    if (b.Rest("GET", "/users/@me/guilds?limit=200", "", &out) == 200) for (auto& x : ParseJson(out).a) if (x["id"].s == guild) can |= strtoull(x["permissions"].s.c_str(), nullptr, 10);
+    if (!(can & 8) && (can & 0x10000010) != 0x10000010) {   // Administrator, or Manage Channels and Manage Roles
+        Log("bot: ,remove: rights %llu here, not enough", can);
+        return Tell(b, d, L"The bot's role in this server doesn't have " + std::wstring(can & 0x10 ? L"" : can & 0x10000000 ? L"**Manage Channels**" : L"**Manage Channels** and ") + (can & 0x10000000 ? L"" : L"**Manage Roles**") + L".\n" + GiveRights(b, d) + L", then try again.");
+    }
+    int own = INT_MAX;   // where the bot's role is in the list: it can only delete the ones below
+    for (auto& r : g["roles"].a) if (!b.id.empty() && r["tags"]["bot_id"].s == b.id) own = (int)r["position"].n;
+    size_t above = std::count_if(rls.begin(), rls.end(), [&](auto& r) { return r.first > own; });
     if (Low(c.arg) != L"yes")
-        return Tell(b, d, L"This deletes " + what + L" in **" + Md(W(g["name"].s)) + L"**, with every message in them. It can't be undone.\n\nTo go ahead, " + yes + L".");
+        return Tell(b, d, L"This deletes " + what + L" in **" + Md(W(g["name"].s)) + L"**, with every message in them. It can't be undone.\n\nTo go ahead, " + yes + L"." +
+                          (above ? L"\n\n" + count(above, L"role") + (above == 1 ? L" is" : L" are") + L" above the bot's own role, so it can't delete " + (above == 1 ? L"it" : L"them") + L" yet. To fix that, drag its role to the top in Server Settings > Roles first." : L""));
     Log("bot: ,remove: %d channels, %d roles", (int)chs.size(), (int)rls.size());
     for (auto& id : chs) { if (b.stop) return; b.Patient("DELETE", "/channels/" + id); }
     auto left = channels();   // what is really still there, not what the answers said
@@ -1305,20 +1418,34 @@ void Remove(Bot& b, const J& d, const BotCmd& c) {   // every channel and role o
 // ---------------------------------------------------------------- commands
 Reply Do(Bot& b, const std::string& user, const BotCmd& c, bool slash) {
     std::wstring pre = slash ? L"/" : L",";
-    if (c.name == L"val" || c.name == L"dl" || c.name == L"ow") return Card(c, slash);
+    auto card = [&](const BotCmd& q) {
+#ifdef TD_SELFTEST
+        if (b.fake) return Say(q.arg);
+#endif
+        return Card(q, slash);
+    };
+    std::wstring tab;
+    if (c.name == L"val" && ShopTab(c.arg, &tab)) {
+        bool me = b.Owner(user);
+        tab = !me ? L"featured" : tab.empty() ? L"daily" : tab;   // the user's own shop: only for the user
+        Reply r = card({L"val", L"shop " + tab});
+        if (me) r.e.tabs = ShopTabs(tab);
+        return r;
+    }
+    if (c.name == L"val" || c.name == L"dl" || c.name == L"ow") return card(c);
     if (c.name == L"roblox") return Roblox(b, c.arg);
     if (c.name == L"music") return Music(b, c.arg);
     if (c.name == L"cmds") {
         Reply r = Say(L"**Useful**\n`" + pre + L"cmds` this list\n`" + pre + L"p name` post a clip (no name: your newest)\n`" + pre + L"list words` find clips, then `" + pre + L"p 2`\n`" + pre +
                       L"game name` your newest clip from a game\n\n**Games**\n`" + pre + (slash ? L"val history" : L"val") + L" name#tag` last 10 Valorant matches\n`" +
-                      pre + L"val profile name#tag` rank, win rate, KDA\n`" + pre + L"val match name#tag` scoreboard of the last match\n`" + pre +
+                      pre + L"val profile name#tag` rank, win rate, KDA\n`" + pre + L"val match name#tag` scoreboard of the last match\n`" + pre + L"val shop` featured bundles in the shop now\n`" + pre +
                       (slash ? L"dl history" : L"dl") + L" name` last 10 Deadlock matches (Steam name, ID or profile link)\n`" + pre +
                       L"dl profile name` rank, win rate, heroes\n`" + pre + L"dl match name` both teams of the last match\n`" + pre +
                       (slash ? L"ow profile" : L"ow") + L" name#1234` Overwatch ranks, win rate, KDA (BattleTag, Steam name or Steam profile link)\n`" + pre +
                       L"ow comp name#1234` the same, competitive only\n`" + pre + L"ow heroes name#1234` most played heroes\n`" + pre +
                       L"roblox name` avatar and profile link\n\n**Other**\n`" + pre + L"music song` a song with a preview to play (no name: a random one)" +
                       L"\n`" + pre + L"gif` a picture or video as a GIF (attach it" + (slash ? L")" : L", or reply to one)") +
-                      (!b.Owner(user) ? L"" : L"\n\n**Only you**\n`" + pre + L"purge` delete the last 500 messages here (`" + pre + L"purge 50`: the last 50)\n`" + pre + L"remove` delete every channel and role in your server"));
+                      (!b.Owner(user) ? L"" : L"\n\n**Only you**\n`" + pre + L"val shop` also has your own daily skins and accessories (with the Riot Client open on your PC)\n`" + pre + L"purge` delete the last 500 messages here (`" + pre + L"purge 50`: the last 50)\n`" + pre + L"remove` delete every channel and role in your server"));
         r.e.title = L"tone deaf bot";
         return r;
     }
@@ -1512,8 +1639,18 @@ void Listen(std::shared_ptr<Bot> b) {
 void OnInteraction(std::shared_ptr<Bot> b, J d) {
     std::string cb = "/interactions/" + d["id"].s + "/" + d["token"].s + "/callback", user;
     BotCmd c;
-    if (!ReadInteraction(d, &user, &c)) return;
+    bool read = ReadInteraction(d, &user, &c);
     int type = (int)d["type"].n;
+    if (type == 3) {   // a tab under ",val shop" was pressed: the same message, with that tab's cards
+        std::wstring tab;
+        c = {L"val", W(d["data"]["custom_id"].s)};
+        if (!ShopTab(c.arg, &tab)) return;
+        if (!b->Owner(user)) { b->Rest("POST", cb, "{\"type\":4,\"data\":" + Msg(Say(L"Only the bot's owner can switch these tabs. `/val shop` shows you the featured bundles.").e) + ",\"flags\":64}}"); return; }
+        b->Rest("POST", cb, "{\"type\":6}");   // "got it": the cards change once they're looked up
+        b->Rest("PATCH", "/webhooks/" + b->app + "/" + d["token"].s + "/messages/@original", Msg(Do(*b, user, c, true).e) + "}");
+        return;
+    }
+    if (!read) return;
     // /val, /dl, /ow, /roblox, /music and /cmds: anyone. Suggestions are this PC's clip names, so never for others.
     bool ok = (type != 4 && !OwnerOnly(c)) || b->Allowed(user), slow = Slow(c);
     if (type == 4) { b->Rest("POST", cb, "{\"type\":8,\"data\":{\"choices\":" + (ok ? Choices(d) : std::string("[]")) + "}}"); return; }
@@ -1572,7 +1709,8 @@ std::string Commands() {   // the / commands: in servers, the bot's DMs and grou
            cmd("p", "Post one of my clips", opt("clip", "Clip name, or a number from /list", false)) + "," +
            cmd("list", "Find my clips", opt("words", "Words in the clip name", false, false)) + "," +
            cmd("game", "Post my newest clip from a game", opt("game", "Game", true)) + "," +
-           cmd("val", "Valorant stats", sub("history", "Last 10 matches") + "," + sub("profile", "Rank, win rate, KDA and more") + "," + sub("match", "Scoreboard of the last match")) + "," +
+           cmd("val", "Valorant stats", sub("history", "Last 10 matches") + "," + sub("profile", "Rank, win rate, KDA and more") + "," + sub("match", "Scoreboard of the last match") +
+                                        ",{\"type\":1,\"name\":\"shop\",\"description\":\"Featured bundles in the shop now (the bot's owner: also daily skins and accessories)\"}") + "," +
            cmd("dl", "Deadlock stats", sub("history", "Last 10 matches", steam) + "," + sub("profile", "Rank, win rate, heroes and more", steam) + "," + sub("match", "Both teams of the last match", steam)) + "," +
            cmd("ow", "Overwatch stats", sub("profile", "Ranks, win rate, KDA and more", btag) + "," + sub("comp", "The same, competitive only", btag) + "," + sub("heroes", "The 10 most played heroes", btag)) + "," +
            cmd("roblox", "A Roblox avatar and profile link", opt("username", "Roblox username", true, false)) + "," +
@@ -1580,7 +1718,7 @@ std::string Commands() {   // the / commands: in servers, the bot's DMs and grou
 }
 
 // "Add App" on the bot's profile: Discord's own setting for it adds only the / commands to a server, and the bot never joins.
-// The change that makes it add the bot too (with the rights of "Add to a server"), or "" when it already does. Discord may
+// The change that makes it add the bot too, with all the rights its commands need, or "" when it already does. Discord may
 // replace the whole setting, so what is there for user installs goes back in as it was.
 std::string InstallFix(const J& app) {
     const J& all = app["integration_types_config"];
@@ -1591,8 +1729,13 @@ std::string InstallFix(const J& app) {
         const J& p = kv.second["oauth2_install_params"];
         unsigned long long rights = strtoull(p["permissions"].s.c_str(), nullptr, 10);
         std::string scopes;
-        for (auto& s : p["scopes"].a) { if (kv.first == "0" && s.s == "bot") return ""; scopes += (scopes.empty() ? "" : ",") + Js(s.s); }
-        if (kv.first == "0") { scopes = scopes.empty() ? "\"applications.commands\",\"bot\"" : scopes + ",\"bot\""; rights |= 117760; }
+        bool bot = false;
+        for (auto& s : p["scopes"].a) { bot |= s.s == "bot"; scopes += (scopes.empty() ? "" : ",") + Js(s.s); }
+        if (kv.first == "0") {
+            if (bot && (rights & kBotRights) == kBotRights) return "";
+            if (!bot) scopes += scopes.empty() ? "\"applications.commands\",\"bot\"" : ",\"bot\"";
+            rights |= kBotRights;
+        }
         o += (o.empty() ? "" : ",") + Js(kv.first) + ":" + (scopes.empty() ? "{}" : "{\"oauth2_install_params\":{\"scopes\":[" + scopes + "],\"permissions\":\"" + std::to_string(rights) + "\"}}");
     }
     return "{\"integration_types_config\":{" + o + "}}";
@@ -1615,7 +1758,7 @@ void OnReady(std::shared_ptr<Bot> b) {   // who owns the bot (always allowed), t
     }
     if (b->Rest("GET", "/applications/@me", "", &r) != 200) return;
     std::string fix = InstallFix(ParseJson(r));
-    if (!fix.empty()) Log("bot: \"Add App\" only added the commands, now the bot too: %d", b->Rest("PATCH", "/applications/@me", fix));
+    if (!fix.empty()) Log("bot: \"Add App\" now adds the bot with all its rights: %d", b->Rest("PATCH", "/applications/@me", fix));
 }
 
 bool Recv(HINTERNET ws, std::string* msg, USHORT* close) {
@@ -1677,7 +1820,7 @@ void Run(std::shared_ptr<Bot> b) {
                     if (t == "READY") {
                         std::string disc = d["user"]["discriminator"].s;
                         b->me = d["user"]["username"].s + (disc.empty() || disc == "0" ? "" : "#" + disc);
-                        b->app = d["application"]["id"].s;
+                        b->app = d["application"]["id"].s; b->id = d["user"]["id"].s;
                         backoff = 2;
                         Log("bot: online as %s, in %d servers%s", b->me.c_str(), (int)d["guilds"].a.size(), b->content ? "" : " (Message Content off: / commands only)");
                         b->Status(L"Online as " + W(b->me) + (b->content ? L". Try ,p in a server or /p in any chat." :
@@ -1877,13 +2020,15 @@ std::string BotServerTest() {
     const std::string cmd = id(0, 1);
     std::vector<std::string> msgs, chans, roles;   // msgs: newest first
     std::string said, owner_id = "me", perms = "268435472";
-    int bulk = 0, single = 0, posted = 0; bool made = false, hidden = false;
+    int bulk = 0, single = 0, posted = 0, answer = 0; bool made = false, hidden = false;
+    J sent;   // the last message
     auto b = std::make_shared<Bot>();
     auto drop = [](std::vector<std::string>& v, const std::string& x) { auto it = std::find(v.begin(), v.end(), x); if (it == v.end()) return false; v.erase(it); return true; };
     b->fake = [&](const std::string& method, const std::string& path, const std::string& body, std::string* out) {
         std::string last = path.substr(path.rfind('/') + 1), o = "[";
-        if (last == "callback") { hidden = ParseJson(body)["data"]["flags"].n == 64; return 204; }
-        if (method == "PATCH") { said = ParseJson(body)["embeds"].a[0]["description"].s; return 200; }
+        if (last == "typing") return 204;
+        if (last == "callback") { J a = ParseJson(body); hidden = a["data"]["flags"].n == 64; answer = (int)a["type"].n; return 204; }
+        if (method == "PATCH") { sent = ParseJson(body); said = sent["embeds"].a[0]["description"].s; return 200; }
         if (method == "POST" && last == "messages") posted++;
         auto item = [&](const std::string& s) { o += (o.size() > 1 ? "," : "") + s; };
         if (method == "GET" && path.rfind("/channels/", 0) == 0) {
@@ -1898,14 +2043,14 @@ std::string BotServerTest() {
             for (auto& x : ids.a) drop(msgs, x.s);
             bulk++; return 204;
         }
-        if (method == "POST" && last == "messages") { said = ParseJson(body)["embeds"].a[0]["description"].s; if (out) *out = "{\"id\":\"5\"}"; return 200; }
+        if (method == "POST" && last == "messages") { sent = ParseJson(body); said = sent["embeds"].a[0]["description"].s; if (out) *out = "{\"id\":\"5\"}"; return 200; }
         if (method == "POST" && last == "channels") { made = true; chans.push_back("new"); *out = "{\"id\":\"new\"}"; return 201; }
         if (method == "DELETE" && path.find("/messages/") != std::string::npos) { if (drop(msgs, last)) single++; return 204; }
         if (method == "DELETE" && path.rfind("/channels/", 0) == 0) return last == "rules" ? 400 : drop(chans, last) ? 200 : 404;
         if (method == "DELETE") return last == "top" ? 403 : drop(roles, last) ? 204 : 404;
         if (last == "guilds?limit=200") { *out = "[{\"id\":\"g\",\"permissions\":\"" + perms + "\"}]"; return 200; }
         if (last == "channels") { for (auto& x : chans) item("{\"id\":\"" + x + "\"}"); *out = o + "]"; return 200; }
-        for (auto& x : roles) item("{\"id\":\"" + x + "\",\"position\":1,\"managed\":" + (x == "bot" ? "true" : "false") + "}");
+        for (auto& x : roles) item("{\"id\":\"" + x + "\",\"position\":" + (x == "top" ? "9" : "1") + ",\"managed\":" + (x == "bot" ? "true,\"tags\":{\"bot_id\":\"77\"}" : "false") + "}");
         *out = last == "roles" ? o + "]" : "{\"name\":\"S\",\"owner_id\":\"" + owner_id + "\",\"roles\":" + o + "]}"; return 200;
     };
     auto type = [&](const wchar_t* text, const char* who) {
@@ -1935,7 +2080,9 @@ std::string BotServerTest() {
     if (msgs.size() != 120 || bulk != 3 || single != 250 || said != "Deleted 500 messages.") return ",purge left " + std::to_string(msgs.size()) + ", bulk " + std::to_string(bulk) + ", single " + std::to_string(single) + ": " + said;
     type(L",remove YES", "me");
     if (!made || chans != std::vector<std::string>{"new"} || roles != std::vector<std::string>{"g", "bot"} || said.find("Done: deleted") != 0) return ",remove yes: " + said;
-    reset(); chans.push_back("rules"); roles.push_back("top"); type(L",remove yes", "me");
+    reset(); chans.push_back("rules"); roles.push_back("top"); b->id = "77"; type(L",remove", "me");
+    if (chans.size() != 4 || said.find("1 role is above the bot's own role") == std::string::npos) return ",remove didn't warn about a role above the bot's: " + said;
+    type(L",remove yes", "me");
     if (chans.size() != 2 || roles.size() != 3 || said.find("except for 1 channel and 1 role.") == std::string::npos) return ",remove yes with leftovers: " + said;
     auto slash = [&](const char* name, const char* value, const char* who) {
         said.clear(); hidden = false; posted = 0;
@@ -1945,7 +2092,7 @@ std::string BotServerTest() {
     reset(); slash("purge", "", "friend"); slash("remove", "\"yes\"", "friend");
     if (msgs.size() != 620 || chans.size() != 3 || roles.size() != 4 || !hidden || posted) return "someone else could use the / versions";
     b->app = "77"; perms = "0"; slash("remove", "\"yes\"", "me"); perms = "268435472";
-    if (chans.size() != 3 || said.find("client_id=77&") == std::string::npos || said.find("&guild_id=g)") == std::string::npos) return "/remove without rights: " + said;
+    if (chans.size() != 3 || said.find("**Manage Channels** and **Manage Roles**.") == std::string::npos || said.find("client_id=77&") == std::string::npos || said.find("&permissions=268561424&guild_id=g)") == std::string::npos) return "/remove without rights: " + said;
     slash("purge", "3", "me");
     if (msgs.size() != 617 || !hidden || posted || said != "Deleted 3 messages.") return "/purge 3 left " + std::to_string(msgs.size()) + ": " + said;
     slash("remove", "", "me");
@@ -1958,9 +2105,41 @@ std::string BotServerTest() {
     for (auto& x : list.a) if (x["integration_types"].a.size() != 2 || x["contexts"].a.size() != 3 || x["default_member_permissions"].t != J::Null) return "/" + x["name"].s + " doesn't show everywhere /p does";
     if (list.a.size() != std::size(kNames)) return "the / menu has " + std::to_string(list.a.size()) + " commands";
     auto fix = [](const std::string& cfg) { return InstallFix(ParseJson("{\"integration_types_config\":" + cfg + "}")); };
-    const std::string cmds_only = R"({"oauth2_install_params":{"scopes":["applications.commands"],"permissions":"0"}})", both = R"({"oauth2_install_params":{"scopes":["applications.commands","bot"],"permissions":"117760"}})";
+    const std::string cmds_only = R"({"oauth2_install_params":{"scopes":["applications.commands"],"permissions":"0"}})", both = R"({"oauth2_install_params":{"scopes":["applications.commands","bot"],"permissions":"268561424"}})", basic = R"({"oauth2_install_params":{"scopes":["applications.commands","bot"],"permissions":"117760"}})";
     if (fix("{\"0\":" + cmds_only + ",\"1\":" + cmds_only + "}") != "{\"integration_types_config\":{\"0\":" + both + ",\"1\":" + cmds_only + "}}") return "Add App: " + fix("{\"0\":" + cmds_only + ",\"1\":" + cmds_only + "}");
+    if (fix("{\"0\":" + basic + "}") != "{\"integration_types_config\":{\"0\":" + both + "}}") return "Add App: basic rights stayed";
     if (fix("{\"0\":{},\"1\":{}}") != "{\"integration_types_config\":{\"0\":" + both + ",\"1\":{}}}" || !fix("{\"0\":" + both + ",\"1\":" + cmds_only + "}").empty() || !fix("{\"1\":{}}").empty() || !InstallFix(J{}).empty()) return "Add App: changed what it shouldn't";
+    std::string u;
+    BotCmd vs;
+    if (!ReadInteraction(ParseJson(R"({"user":{"id":"me"},"data":{"name":"val","options":[{"type":1,"name":"shop"}]}})"), &u, &vs) || Low(Trim(vs.arg)) != L"shop") return "/val shop isn't read as the shop";
+    J cards = ParseJson("[" + ValShop(*b, ParseJson(R"({"data":[{"bundle_uuid":"none","bundle_price":5100,"seconds_remaining":60,"items":[{"name":"A Card","base_price":375},{"name":"A Vandal","base_price":1775}]},)"
+                                                    R"({"bundle_uuid":"none","bundle_price":900,"whole_sale_only":true,"seconds_remaining":60,"items":[{"name":"B Buddy","base_price":475}]}]})")).e.raw + "]");
+    if (cards.a.size() != 2 || cards.a[0]["title"].s != "Featured bundle" || cards.a[0]["description"].s.find("**5100 VP** \u00b7 ends <t:") != 0 || cards.a[0]["description"].s.find(":R>\n\nA Vandal \u00b7 1775 VP\nA Card \u00b7 375 VP") == std::string::npos ||
+        cards.a[1]["description"].s.find("only as a set") == std::string::npos || cards.a[1]["description"].s.find("475") != std::string::npos) return ",val shop: " + cards.a[0]["description"].s;
+    if (ValShop(*b, J{}).e.desc.empty()) return ",val shop says nothing when there are no bundles";
+    auto on = [&] { std::string o; for (auto& x : sent["components"].a.empty() ? sent["components"].a : sent["components"].a[0]["components"].a) o += x["custom_id"].s + (x["style"].n == 1 ? "*|" : "|"); return o; };
+    auto press = [&](const char* tab, const char* who) {
+        said.clear(); sent = {}; hidden = false; answer = 0;
+        OnInteraction(b, ParseJson(std::string("{\"type\":3,\"token\":\"t\",\"id\":\"1\",\"member\":{\"user\":{\"id\":\"") + who + "\"}},\"data\":{\"component_type\":2,\"custom_id\":\"" + tab + "\"}}"));
+    };
+    for (const wchar_t* t : {L",val shop", L",val shop daily", L",val  SHOP  Accessories "}) { type(t, "friend"); if (said != "shop featured" || !on().empty()) return "someone else could see the user's shop: " + said; }
+    slash("val", "\"shop daily\"", "friend");
+    if (said != "shop featured" || !on().empty()) return "someone else could see the user's shop with /: " + said;
+    press("shop daily", "friend");
+    if (!said.empty() || answer != 4 || !hidden) return "someone else could press the tabs: " + said;
+    type(L",val shop", "me");
+    if (said != "shop daily" || on() != "shop daily*|shop accessories|shop featured|") return ",val shop for the user: " + said + " " + on();
+    press("shop accessories", "me");
+    if (said != "shop accessories" || answer != 6 || on() != "shop daily|shop accessories*|shop featured|") return "the accessories tab: " + said + " " + on();
+    press("something else", "me");
+    if (!said.empty() || answer) return "an unknown button did something";
+    const J store = ParseJson(R"({"SkinsPanelLayout":{"SingleItemStoreOffers":[{"OfferID":"none","Cost":{"85ad13f7":1775}},{"OfferID":"none","Cost":{"85ad13f7":2175}}],"SingleItemOffersRemainingDurationInSeconds":60},)"
+                              R"("AccessoryStore":{"AccessoryStoreOffers":[{"Offer":{"OfferID":"x","Cost":{"85ca954a":4000},"Rewards":[{"ItemTypeID":"d5f120f8-ff8c-4aac-92ea-f2b5acbe9475","ItemID":"none","Quantity":1}]}},{"Offer":{"Cost":{"85ca954a":5000},"Rewards":[{"ItemTypeID":"new"}]}}],"AccessoryStoreRemainingDurationInSeconds":60}})");
+    cards = ParseJson("[" + MyCards(*b, store, false).e.raw + "]");
+    if (cards.a.size() != 2 || cards.a[0]["title"].s != "A new skin" || cards.a[1]["description"].s.find("**2175 VP** \u00b7 leaves <t:") != 0 || MyCards(*b, J{}, false).e.desc.empty()) return "daily skins: " + std::to_string(cards.a.size()) + " cards";
+    cards = ParseJson("[" + MyCards(*b, store, true).e.raw + "]");
+    if (cards.a.size() != 2 || cards.a[0]["description"].s.find("Spray \u00b7 **4000 Kingdom Credits** \u00b7 leaves <t:") != 0 || cards.a[1]["description"].s.find("Accessory \u00b7 **5000 ") != 0) return "accessories: " + (cards.a.empty() ? "none" : cards.a[0]["description"].s);
+    for (const char* bad : {"", "x.example/", "na.example"}) if (ValMine(*b, J{}, bad, false).e.desc.find(L"region") == std::wstring::npos) return "the Riot login could go to " + std::string(bad);
     auto pick = [](const char* json) { return FindMedia(ParseJson(json)).url; };
     if (pick(R"({"token":"t","data":{"name":"gif","options":[{"type":11,"name":"file","value":"7"}],"resolved":{"attachments":{"7":{"content_type":"video/mp4","url":"https://cdn.discordapp.com/ephemeral-attachments/1/7/a.mp4"}}}}})") != "https://cdn.discordapp.com/ephemeral-attachments/1/7/a.mp4") return "/gif: attachment";
     if (pick(R"({"attachments":[{"content_type":"text/plain","url":"https://cdn.discordapp.com/a.txt"},{"content_type":"video/mp4","url":"https://cdn.discordapp.com/a.mp4"}],"referenced_message":{"attachments":[{"content_type":"image/png","url":"https://cdn.discordapp.com/b.png"}]}})") != "https://cdn.discordapp.com/a.mp4") return ",gif: attachment";

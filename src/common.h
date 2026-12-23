@@ -155,6 +155,7 @@ std::wstring BotValLine(const std::string& match_json, const std::string& puuid)
 bool BotDlId(const std::wstring& arg, std::wstring* who, std::wstring* view);       // ,dl [profile|match] "Steam name, ID or link"
 bool BotOwId(const std::wstring& arg, std::wstring* who, std::wstring* view);       // ,ow [profile|comp|heroes] "BattleTag, Steam name, ID or link"
 std::wstring BotDlLine(const std::string& history_json);                            // the newest Deadlock match as one line
+constexpr unsigned long long kBotRights = 268561424;   // what the bot asks for when it's added: see channels, send, embed links, attach files, read history, and manage messages, channels and roles
 int BotPurgeCount(const std::wstring& arg);                                         // ,purge [1-500]: how many, 0 = not a number
 bool BotBulkOk(const std::string& id, const std::string& now_id);                   // a message new enough for Discord to delete in bulk
 std::string BotServerTest();                                                        // self-test: ,purge ,remove ,gif on a pretend Discord; "" = passed
