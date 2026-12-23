@@ -564,6 +564,7 @@ static int Bench(App& a, int seconds, const std::wstring& out) {
 }
 
 int SelfTest(App& a, const std::wstring& out);  // src/selftest.cpp
+int LibraryTest(const std::wstring& out);
 
 // ---------------------------------------------------------------- entry
 
@@ -720,6 +721,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         MFShutdown();
         return 0;
     }
+#ifdef TD_SELFTEST
+    if (mode == L"--selftest-library" && argc > 2) return LibraryTest(argv[2]);   // folders + auto-delete only: records nothing
+#endif
     if (!interactive) {  // headless test modes always record
         app.s.replay = true;
         if (FAILED(app.StartEngine())) return 3;

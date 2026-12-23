@@ -40,6 +40,102 @@ static std::vector<uint8_t> FrameAt(const std::wstring& path, double sec, UINT32
     return {};
 }
 
+// Folders and auto-delete, on real files in a temporary clips folder. Records nothing: --selftest-library <out.txt> runs it alone.
+template <typename F> static void LibraryFolders(const std::wstring& T, F check) {
+    Library& L = Library::Get();
+    const std::wstring root = T + L"tao_selftest_clips", was = L.clips_root;
+    constexpr int64_t day = 864000000000LL;
+    FILETIME ft; GetSystemTimeAsFileTime(&ft);
+    const int64_t now = ((int64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+    auto exists = [](const std::wstring& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; };
+    auto file = [&](const std::wstring& name, int age) {   // a file this many days old, in the library
+        std::wstring p = root + L"\\" + name;
+        HANDLE h = CreateFileW(p.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        DWORD n; WriteFile(h, "tao", 3, &n, nullptr);
+        int64_t t = now - age * day; FILETIME f{(DWORD)t, (DWORD)(t >> 32)};
+        SetFileTime(h, nullptr, nullptr, &f); CloseHandle(h);
+        L.Import({p});
+        return p;
+    };
+    CreateDirectoryW(root.c_str(), nullptr);
+    L.clips_root = root;
+    // folders
+    check(L.CreateFolder(L"Best") && L.CreateFolder(L"\x30AF\x30EA\x30C3\x30D7, 1") && L.Folders().size() == 2, "folders are made and listed", (double)L.Folders().size());
+    check(!L.CreateFolder(L"a\\b") && !L.CreateFolder(L"") && !L.CreateFolder(L"x."), "bad folder names are refused", 0);
+    check(!L.FolderSafe(L"Best") && L.SetFolderSafe(L"Best", true) && L.FolderSafe(L"Best"), "a folder is made auto-delete safe", 0);
+    MoveFileW((root + L"\\Best").c_str(), (root + L"\\Best of").c_str());
+    check(L.FolderSafe(L"Best of"), "it stays safe when it's renamed in Explorer", 0);
+    std::wstring one = file(L"Game 1.mp4", 100);
+    L.SetFav(one, true);
+    ClipInfo c{};
+    check(L.MoveTo({one}, L"Best of") == 1 && L.Get(root + L"\\Best of\\Game 1.mp4", &c) && c.fav && c.Folder(root) == L"Best of", "a clip moves into a folder and keeps its star", 0);
+    L.SetFav(c.path, false);
+    one = file(L"Game 1.mp4", 100);
+    check(L.MoveTo({one}, L"Best of") == 1 && exists(root + L"\\Best of\\Game 1.mp4") && exists(root + L"\\Best of\\Game 1 (2).mp4"), "a second clip with that name doesn't replace it", 0);
+    // the rules, on made-up clips
+    Settings s; s.out_dir = root; s.shot_dir = root + L" shots";
+    const uint64_t GB = 1ull << 30;
+    auto clip = [&](const std::wstring& path, int age, int opened, bool fav = false, bool ext = false) { ClipInfo x; x.path = path; x.mtime = now - age * day - 1; x.opened = now - opened * day - 1; x.size = 10 * GB; x.fav = fav; x.external = ext; return x; };
+    std::vector<ClipInfo> all = {clip(root + L"\\old.mp4", 90, 90), clip(root + L"\\watched.mp4", 80, 2), clip(root + L"\\star.mp4", 95, 95, true), clip(root + L"\\Best of\\safe.mp4", 99, 99), clip(root + L"\\Best of\\deeper\\safe.mp4", 99, 99),
+                                 clip(s.shot_dir + L"\\shot.png", 50, 50), clip(root + L"\\new.mp4", 0, 0), clip(L"Q:\\elsewhere\\imported.mp4", 99, 99, false, true), clip(L"Q:\\before\\moved.mp4", 99, 99)};
+    auto due = [&] { std::wstring r; for (auto& x : DueForDelete(all, s, now)) r += x.Name() + L" "; return r; };
+    s.cleanup_unopened = 30; s.cleanup_days = 30; s.cleanup_gb = 1;
+    check(due().empty(), "auto-delete off: nothing goes, whatever the rules say", 0);
+    s.cleanup = true; s.cleanup_unopened = s.cleanup_days = s.cleanup_gb = 0;
+    check(due().empty(), "auto-delete on without a rule: nothing goes", 0);
+    s.cleanup_unopened = 60;
+    check(due() == L"old ", "not opened: only the clip nobody opened", 0);
+    s.cleanup_unopened = 0; s.cleanup_days = 60;
+    check(due() == L"old watched ", "older than: opened or not", 0);
+    s.cleanup_days = 0; s.cleanup_gb = 55;   // 70 GB in tone deaf's folders
+    check(due() == L"old watched ", "storage cap: the oldest go until it fits, imported files don't count", 0);
+    s.cleanup_unopened = 40;
+    check(due() == L"old shot ", "both: what wasn't opened goes first, and then it fits", 0);
+    s.cleanup_unopened = 0; s.cleanup_gb = 5;
+    check(due() == L"old watched shot ", "a cap that can't be met keeps stars, safe folders and today's clips", 0);
+    s.cleanup_keep_fav = false; s.cleanup_gb = 0; s.cleanup_days = 92;
+    check(due() == L"star ", "stars go too when they aren't kept", 0);
+    // for real
+    s.cleanup_days = 30;
+    std::wstring gone = file(L"Game 2.mp4", 60), stays = file(L"Game 3.mp4", 3);
+    L.suspended = true;
+    check(L.Cleanup(s) == 0 && exists(gone), "nothing is deleted while the window process has the library", 0);
+    L.suspended = false;
+    check(L.Cleanup(s) == 1 && !exists(gone) && exists(stays) && exists(root + L"\\Best of\\Game 1.mp4") && !L.Get(gone, &c), "auto-delete deletes the due file and nothing else", 0);
+    std::wstring late = file(L"Game 4.mp4", 60);
+    s.cleanup_days = 0; s.cleanup_unopened = 7;
+    check(L.Get(late, &c) && now - c.opened < day && L.Due(s).empty(), "an old file new to the library isn't \"not opened\" yet", 0);
+    // what the settings file keeps
+    std::wstring ini = T + L"tao_selftest_clean.ini";
+    DeleteFileW(ini.c_str());
+    s.cleanup_gb = 175; SaveSettings(ini, s);
+    Settings b = LoadSettings(ini);
+    check(b.cleanup && b.cleanup_gb == 175 && b.cleanup_unopened == 7, "the rules are saved", 0);
+    WritePrivateProfileStringW(L"Clips", L"cleanup", nullptr, ini.c_str());
+    check(LoadSettings(ini).cleanup, "a rule set before there was a switch stays on", 0);
+    DeleteFileW(ini.c_str());
+    check(!LoadSettings(ini).cleanup, "auto-delete is off until it's turned on", 0);
+    DeleteFileW(ini.c_str());
+    // clean up: only what this test made
+    L.clips_root = was;
+    for (auto& p : {root + L"\\Best of\\Game 1.mp4", root + L"\\Best of\\Game 1 (2).mp4", root + L"\\Best of\\.tone-deaf-safe", stays, late}) DeleteFileW(p.c_str());
+    for (auto& p : {root + L"\\Best of", root + L"\\\x30AF\x30EA\x30C3\x30D7, 1", root}) RemoveDirectoryW(p.c_str());
+    RemoveDirectoryW(s.shot_dir.c_str());
+    check(!exists(root), "the test's folder is gone again", 0);
+    L.Rescan();
+}
+
+int LibraryTest(const std::wstring& out) {
+    FILE* f = _wfopen(out.c_str(), L"w");
+    if (!f) return 2;
+    int fails = 0;
+    wchar_t tmp[MAX_PATH]; GetTempPathW(MAX_PATH, tmp);
+    LibraryFolders(tmp, [&](bool ok, const char* what, double v) { fprintf(f, "%s  %s (%.2f)\n", ok ? "PASS" : "FAIL", what, v); fflush(f); fails += !ok; });
+    fprintf(f, "%s\n", fails ? "FAILED" : "ALL PASSED");
+    fclose(f);
+    return fails ? 1 : 0;
+}
+
 int SelfTest(App& a, const std::wstring& out) {
     FILE* f = _wfopen(out.c_str(), L"w");
     if (!f) return 2;
@@ -167,10 +263,14 @@ int SelfTest(App& a, const std::wstring& out) {
 
     // --- screenshot (full resolution of the recorded source) ---
     {
-        std::mutex mx; std::condition_variable cv; bool done = false; UINT sw = 0, sh = 0; std::vector<uint8_t> px;
-        a.video.RequestScreenshot([&](std::vector<uint8_t>&& p, UINT w, UINT h) { std::lock_guard<std::mutex> l(mx); px = std::move(p); sw = w; sh = h; done = true; cv.notify_one(); });
-        std::unique_lock<std::mutex> l(mx);
-        cv.wait_for(l, std::chrono::seconds(3), [&] { return done; });
+        // shared: a screenshot that comes after the wait is over must not write into what's on the stack by then
+        struct Shot { std::mutex mx; std::condition_variable cv; bool done = false; UINT w = 0, h = 0; std::vector<uint8_t> px; };
+        auto shot = std::make_shared<Shot>();
+        a.video.RequestScreenshot([shot](std::vector<uint8_t>&& p, UINT w, UINT h) { std::lock_guard<std::mutex> l(shot->mx); shot->px = std::move(p); shot->w = w; shot->h = h; shot->done = true; shot->cv.notify_one(); });
+        std::unique_lock<std::mutex> l(shot->mx);
+        shot->cv.wait_for(l, std::chrono::seconds(3), [&] { return shot->done; });
+        const bool done = shot->done; const UINT sw = shot->w, sh = shot->h; const auto& px = shot->px;
+        if (!done) fprintf(f, "INFO  no screenshot within 3 s\n");
         check(done && sw > 0 && sh > 0 && px.size() == (size_t)sw * sh * 4, "screenshot captured", (double)sw);
         std::wstring sp = T + L"tao_selftest.png";
         hr = done && sw ? SaveImage(sp, px.data(), sw, sh, sw * 4, false) : E_FAIL;
@@ -511,6 +611,7 @@ int SelfTest(App& a, const std::wstring& out) {
         if (GetFileAttributesW(snd.c_str()) != INVALID_FILE_ATTRIBUTES) check(CheckSoundFile(snd, &secs) && secs > 0.1 && secs < 5, "a sound file decodes and reports its length", secs);
     }
 
+    LibraryFolders(T, check);
     // --- library: import by reference, metadata + thumbnail, rename, favorite, tags ---
     {
         Library& L = Library::Get();

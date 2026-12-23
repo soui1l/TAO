@@ -10,6 +10,7 @@ struct ClipInfo {
     bool fav = false, shot = false, external = false;
     uint64_t size = 0, hash = 0;            // hash: first 64 KB, for duplicate detection
     int64_t mtime = 0;                       // FILETIME (100 ns since 1601)
+    int64_t opened = 0;                      // FILETIME: last played/edited/opened here; until then, when it joined the library
     double duration = 0;
     int width = 0, height = 0;
     float fps = 0;
@@ -33,14 +34,18 @@ public:
     void SetFav(const std::wstring& path, bool fav);
     void SetTags(const std::wstring& path, const std::wstring& tags);
     void SetMarks(const std::wstring& path, const std::vector<double>& marks);
+    void SetOpened(const std::wstring& path);                  // it was just played, edited or opened
     std::wstring Rename(const std::wstring& path, const std::wstring& new_name);   // returns the new path, "" on failure
     int Recycle(const std::vector<std::wstring>& paths);                          // to the Recycle Bin
     int MoveTo(const std::vector<std::wstring>& paths, const std::wstring& folder); // sub-folder of the clips folder
     std::vector<std::wstring> Folders();
     bool CreateFolder(const std::wstring& name);
+    bool FolderSafe(const std::wstring& name);                 // auto-delete never touches the clips in it
+    bool SetFolderSafe(const std::wstring& name, bool on);
     std::wstring ThumbPath(const std::wstring& path);         // cached JPEG ("" until made)
-    uint64_t TotalBytes();
-    int Cleanup(const Settings& s);                           // auto-cleanup rules; returns files deleted
+    uint64_t TotalBytes(bool own = false);                    // own: without imported files (they aren't in tone deaf's folders)
+    std::vector<ClipInfo> Due(const Settings& s);             // what the auto-delete rules would delete right now
+    int Cleanup(const Settings& s);                           // deletes them; returns how many
     void Flush();
     std::atomic<int> version{0};                              // bumps on every change (the UI redraws)
     std::atomic<bool> gaming{false};                          // a game is running: background work waits
@@ -64,3 +69,4 @@ private:
 };
 
 bool IsMediaFile(const std::wstring& path, bool* image);
+std::vector<ClipInfo> DueForDelete(std::vector<ClipInfo> clips, const Settings& s, int64_t now);   // the auto-delete rules themselves

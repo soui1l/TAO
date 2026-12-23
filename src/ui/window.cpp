@@ -991,7 +991,7 @@ void ShowInFolder(const std::wstring& path) {
     PIDLIST_ABSOLUTE pidl = nullptr;
     if (SUCCEEDED(SHParseDisplayName(path.c_str(), nullptr, &pidl, 0, nullptr))) { SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0); CoTaskMemFree(pidl); }
 }
-void OpenWithShell(const std::wstring& path) { ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
+void OpenWithShell(const std::wstring& path) { Library::Get().SetOpened(path); ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
 
 std::wstring PickFolder(HWND owner, const std::wstring& title, const std::wstring& start) {
     ComPtr<IFileOpenDialog> d; std::wstring out;
@@ -1177,6 +1177,47 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip, const st
         Log("uishots: slider %s", held && TheApp().s.clip_sound_vol == 0 && !g_held ? "follows the drag and saves on release" : "FAILED to follow the drag or save");
         TheApp().Apply(keep); g_draft = keep; page::SettingsTab(0);
     }
+    if (theme < 0 && (only.empty() || only == L"storage")) {   // clicks through "New folder..." and an auto-delete rule, on this copy's own clips folder
+        Library& L = Library::Get();
+        Settings keep = TheApp().s;
+        g_ui.test_dpi = 96; g_ui.Resize();   // the same places on every display
+        auto tap = [&](float tx, float ty, const wchar_t* name) {
+            g_ui.mx = tx; g_ui.my = ty; g_ui.pressed = g_ui.down = true; shoot(L"storage_tap", 1);
+            g_ui.down = false; shoot(name, 4);
+        };
+        auto exists = [](const std::wstring& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; };
+        std::wstring dir = keep.out_dir + L"\\", folder = dir + L"0 uishots", old = dir + L"uishots old.mp4";
+        g_page = page::kClips; shoot(L"storage_clips", 4);
+        tap(175, 191, L"storage_folder_list"); tap(175, 266, L"storage_folder_new");   // "New folder..." (the copy has no folders yet)
+        g_ui.chars = L"0 uishots"; shoot(L"storage_folder_typed", 1); tap(490, 445, L"storage_folder_named");   // its safe box
+        g_ui.keys = {VK_RETURN}; shoot(L"storage_folder_made", 4);
+        bool made = exists(folder) && L.FolderSafe(L"0 uishots");
+        tap(175, 191, L"storage_folder_list2"); tap(175, 266, L"storage_folder_open");
+        DeleteFileW((folder + L"\\.tone-deaf-safe").c_str()); RemoveDirectoryW(folder.c_str());
+        Log("uishots: folders %s", made ? "PASS" : "FAIL: New folder didn't make a safe folder");
+        // a clip from 60 days ago, and "older than 1 month": asks; Esc keeps it, Enter deletes it
+        HANDLE h = CreateFileW(old.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+        FILETIME ft; GetSystemTimeAsFileTime(&ft);
+        int64_t t = (((int64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime) - 60 * 864000000000LL;
+        ft = {(DWORD)t, (DWORD)(t >> 32)}; SetFileTime(h, nullptr, nullptr, &ft); CloseHandle(h);
+        L.Import({old});
+        Settings& st = TheApp().s;
+        st.cleanup = true; st.cleanup_days = st.cleanup_unopened = 0; st.cleanup_gb = 175; g_draft = st;
+        size_t before = L.All().size();
+        g_page = page::kSettings; page::SettingsTab(4); shoot(L"storage_rules", 6);
+        tap(1150, 675, L"storage_ages"); tap(1150, 505, L"storage_confirm");
+        bool asked = g_ui.ModalOpen() && exists(old);
+        g_ui.keys = {VK_ESCAPE}; shoot(L"storage_cancelled", 3);
+        bool kept = exists(old) && !TheApp().s.cleanup_days;
+        tap(1150, 675, L"storage_ages2"); tap(1150, 505, L"storage_confirm2");
+        g_ui.keys = {VK_RETURN}; shoot(L"storage_deleted", 4);
+        bool gone = !exists(old) && TheApp().s.cleanup_days == 30 && L.All().size() == before - 1;
+        Log("uishots: auto-delete %s (asked %d, Esc kept it %d, Enter deleted only it %d)", asked && kept && gone ? "PASS" : "FAIL", asked, kept, gone);
+        DeleteFileW(old.c_str());
+        g_ui.mx = g_ui.my = -1;
+        TheApp().Apply(keep); g_draft = keep; page::SettingsTab(0);
+        g_ui.test_dpi = 0; g_ui.Resize();
+    }
     {   // the clip bot section, as only the owner's PC shows it
         g_page = page::kSettings; page::SettingsTab(9); page::SettingsOwnerPreview(true);
         SetWindowPos(g_wnd, nullptr, 0, 0, 1320, 1900, SWP_NOMOVE | SWP_NOZORDER);   // the whole section
@@ -1225,7 +1266,8 @@ void RenderPageShots(const std::wstring& dir, const std::wstring& clip, const st
         st.top_style = ts; st.home_cat = hc;
     }
     PopupMenuImage({{11, L"Rename", icon::Rename}, {13, L"Delete", icon::Delete, L"Del", false, true}, {1, L"Edit", icon::Edit},
-                    {3, L"Show in folder", icon::Folder}, {4, L"Copy", icon::Copy, L"Ctrl+C"}}, dir + L"\\menu_clip.png");
+                    {5, L"Move to folder...", icon::MoveTo}, {3, L"Show in folder", icon::Folder}, {4, L"Copy", icon::Copy, L"Ctrl+C"}}, dir + L"\\menu_clip.png");
+    PopupMenuImage({{100, L"Best of", icon::Shield}, {101, L"Funny", icon::Folder}, {0, L"", 0, L"", true}, {1, L"New folder...", icon::Add}, {2, L"Out of its folder", icon::Back}}, dir + L"\\menu_move.png");
     PopupMenuImage({{1, L"Open tone deaf", 0xE80F}, {0, L"", 0, L"", true}, {2, L"Save last 30 s", 0xE74E, L"Alt+F11"}, {3, L"Start recording", 0xE7C8, L"Ctrl+Alt+F9"},
                     {4, L"Take screenshot", 0xE722, L"Alt+F8"}, {5, L"Open clips folder", 0xE8B7}, {0, L"", 0, L"", true}, {6, L"Exit tone deaf", 0xE7E8}}, dir + L"\\menu_tray.png");
     if (!clip.empty()) { page::PreviewOpen(clip); shoot(L"clip_preview", 20); page::PreviewClose(); }

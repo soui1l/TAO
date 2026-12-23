@@ -11,7 +11,8 @@
 namespace page {
 namespace {
 std::wstring g_q;
-int g_filter = 0, g_game = 0, g_folder = 0, g_sort = 0;
+int g_filter = 0, g_game = 0, g_sort = 0;
+std::wstring g_folder;   // the folder shown, by name (a new folder moves the others in the list); "" = all
 std::set<std::wstring> g_selset;
 int g_last_click = -1;
 std::vector<ClipInfo> g_view;
@@ -27,10 +28,11 @@ std::wstring g_ren_path, g_ren_text;
 void StartRename(Ui& u, const ClipInfo& c) { g_ren_path = c.path; g_ren_text = c.Name(); u.FocusEnd(Ui::Id(L"ren-in")); }
 std::wstring g_dlg_text, g_dlg_path;
 std::vector<std::wstring> g_dlg_paths;
+bool g_dlg_safe = false;
 
 std::wstring Low(std::wstring s) { for (auto& c : s) c = towlower(c); return s; }
 
-void Rebuild(const std::vector<std::wstring>& games, const std::vector<std::wstring>& folders) {
+void Rebuild(const std::vector<std::wstring>& games) {
     auto all = Library::Get().All();
     std::wstring lq = Low(g_q), root = Library::Get().clips_root;
     g_view.clear();
@@ -40,7 +42,7 @@ void Rebuild(const std::vector<std::wstring>& games, const std::vector<std::wstr
         if (g_filter == 3 && !c.fav) continue;
         if (g_filter == 4 && c.dup_of.empty()) continue;
         if (g_game > 0 && (g_game - 1 >= (int)games.size() || c.game != games[g_game - 1])) continue;
-        if (g_folder > 0 && (g_folder - 1 >= (int)folders.size() ? true : c.Folder(root) != folders[g_folder - 1])) continue;
+        if (!g_folder.empty() && c.Folder(root) != g_folder) continue;
         if (!lq.empty() && Low(c.Name()).find(lq) == std::wstring::npos && Low(c.game).find(lq) == std::wstring::npos && Low(c.tags).find(lq) == std::wstring::npos) continue;
         g_view.push_back(c);
     }
@@ -79,6 +81,35 @@ void ConfirmDelete(Ui& u, const std::vector<std::wstring>& files) {
                  [files] { int n = Library::Get().Recycle(files); g_selset.clear(); if (AppReady()) TheApp().Notify(L"Deleted", std::to_wstring(n) + L" file(s) moved to the Recycle Bin."); }});
 }
 
+// "New folder" dialog; the clips (if any) go into it.
+void NewFolder(Ui& u, const std::vector<std::wstring>& files) {
+    g_dlg = kNewFolder; g_dlg_paths = files; g_dlg_text.clear(); g_dlg_safe = false;
+    u.top_layer = 1; u.FocusEnd(Ui::Id(L"dlg-text"));
+}
+
+void MoveInto(Ui& u, const std::vector<std::wstring>& files, const std::wstring& folder) {
+    int n = Library::Get().MoveTo(files, folder), all = (int)files.size();
+    g_selset.clear();
+    std::wstring to = folder.empty() ? L"out of its folder" : L"to " + folder;
+    if (n == all) u.Toast((n == 1 ? L"Moved " : L"Moved " + std::to_wstring(n) + L" files ") + to);
+    else u.Toast(L"Moved " + std::to_wstring(n) + L" of " + std::to_wstring(all) + L" " + to + L". The rest are open somewhere, or already there.", n == 0);
+}
+
+// Pick a folder for these clips, at the mouse. ponytail: the menu doesn't scroll, so past ~25 folders the last ones are off screen
+void MoveMenu(Ui& u, const std::vector<std::wstring>& files) {
+    auto& L = Library::Get();
+    auto folders = L.Folders();
+    std::vector<MenuItem> items;
+    for (size_t i = 0; i < folders.size(); i++) items.push_back({100 + (int)i, folders[i], L.FolderSafe(folders[i]) ? icon::Shield : icon::Folder});
+    if (!items.empty()) items.push_back({0, L"", 0, L"", true});
+    items.push_back({1, L"New folder...", icon::Add});
+    if (std::any_of(files.begin(), files.end(), [&](auto& f) { ClipInfo c; return L.Get(f, &c) && !c.Folder(L.clips_root).empty(); })) items.push_back({2, L"Out of its folder", icon::Back});
+    POINT pt; GetCursorPos(&pt);
+    int pick = PopupMenu(items, pt);
+    if (pick == 1) NewFolder(u, files);
+    else if (pick) MoveInto(u, files, pick == 2 ? L"" : folders[pick - 100]);
+}
+
 }  // namespace
 
 // Right-click menu for a clip (Clips page and Home's recent clips): black, rounded (src/menu.cpp).
@@ -89,6 +120,7 @@ void ClipMenu(Ui& u, const ClipInfo& c) {
     if (!multi) items.push_back({11, L"Rename", icon::Rename});
     items.push_back({13, multi ? L"Delete " + std::to_wstring(sel.size()) + L" files" : L"Delete", icon::Delete, L"Del", false, true});
     if (!multi) items.push_back({c.shot ? 2 : 1, c.shot ? L"Open" : L"Edit", icon::Edit});
+    items.push_back({5, L"Move to folder...", icon::MoveTo});
     items.push_back({3, L"Show in folder", icon::Folder});
     items.push_back({4, multi ? L"Copy files" : L"Copy", icon::Copy, L"Ctrl+C"});
     POINT pt; GetCursorPos(&pt);
@@ -97,6 +129,7 @@ void ClipMenu(Ui& u, const ClipInfo& c) {
     case 2: OpenWithShell(c.path); break;
     case 3: ShowInFolder(c.path); break;
     case 4: if (CopyFilesToClipboard(u.Hwnd(), sel)) u.Toast(L"Copied. Paste it into Discord, a chat or a folder."); break;
+    case 5: MoveMenu(u, sel); break;
     case 11: StartRename(u, c); break;
     case 13: ConfirmDelete(u, sel); break;
     }
@@ -131,13 +164,14 @@ void ClipDialogs(Ui& u, Rect area) {
     if (g_dlg == kNoDlg) return;
     u.layer = 1;
     u.Fill(area, Hex(0, 0.5f));
-    float w = 460, h = 200;
+    float w = 460, h = g_dlg == kNewFolder ? 240.f : 200.f;
     Rect r{area.x + (area.w - w) / 2, area.y + (area.h - h) / 2, w, h};
     Card(u, r);
     u.Text({r.x + 24, r.y + 18, r.w - 48, 30}, g_dlg == kRename ? L"Rename" : L"New folder", kHeading, u.th.text);
     bool ok = false, cancel = u.KeyPressed(VK_ESCAPE);
     if (u.focus == 0) u.focus = Ui::Id(L"dlg-text");
     u.TextInput(Ui::Id(L"dlg-text"), {r.x + 24, r.y + 64, r.w - 48, 40}, &g_dlg_text, g_dlg == kNewFolder ? L"Folder name" : L"New name");
+    if (g_dlg == kNewFolder) u.Checkbox(Ui::Id(L"dlg-safe"), {r.x + 24, r.y + 120, r.w - 48, 30}, &g_dlg_safe, L"Auto-delete safe: never auto-delete clips in here");
     if (u.KeyPressed(VK_RETURN)) ok = true;
     if (u.Button(Ui::Id(L"dlg-ok"), {r.R() - 24 - 120, r.B() - 58, 120, 36}, L"Save", 0, true)) ok = true;
     if (u.Button(Ui::Id(L"dlg-cancel"), {r.R() - 24 - 230, r.B() - 58, 100, 36}, L"Cancel")) cancel = true;
@@ -147,8 +181,13 @@ void ClipDialogs(Ui& u, Rect area) {
             if (np.empty()) u.Toast(L"That name can't be used (it's empty, taken, or has \\ / : * ? \" < > |)", true);
             else { if (g_selset.erase(g_dlg_path)) g_selset.insert(np); g_dlg = kNoDlg; }
         } else if (g_dlg == kNewFolder) {
-            if (Library::Get().CreateFolder(g_dlg_text)) { if (!g_dlg_paths.empty()) Library::Get().MoveTo(g_dlg_paths, g_dlg_text); g_selset.clear(); g_dlg = kNoDlg; }
-            else u.Toast(L"That folder name can't be used", true);
+            if (!Library::Get().CreateFolder(g_dlg_text)) u.Toast(L"That folder name can't be used", true);
+            else if (g_dlg_safe && !Library::Get().SetFolderSafe(g_dlg_text, true)) u.Toast(L"The folder is there, but it couldn't be made auto-delete safe", true);
+            else {
+                g_dlg = kNoDlg;
+                if (!g_dlg_paths.empty()) MoveInto(u, g_dlg_paths, g_dlg_text);
+                else u.Toast(L"Folder made. Right-click a clip and pick Move to folder to fill it.");
+            }
         }
     }
     if (cancel) g_dlg = kNoDlg;
@@ -167,8 +206,9 @@ void Clips(Ctx& c) {
     for (auto& cl : all) if (!cl.game.empty() && std::find(games.begin(), games.end(), cl.game) == games.end()) games.push_back(cl.game);
     std::sort(games.begin(), games.end());
     auto folders = Library::Get().Folders();
-    std::wstring key = g_q + L"|" + std::to_wstring(g_filter) + L"|" + std::to_wstring(g_game) + L"|" + std::to_wstring(g_folder) + L"|" + std::to_wstring(g_sort);
-    if (g_view_ver != Library::Get().version || key != g_view_key) { Rebuild(games, folders); g_view_ver = Library::Get().version; g_view_key = key; }
+    if (std::find(folders.begin(), folders.end(), g_folder) == folders.end()) g_folder.clear();   // deleted or renamed in Explorer
+    std::wstring key = g_q + L"|" + std::to_wstring(g_filter) + L"|" + std::to_wstring(g_game) + L"|" + g_folder + L"|" + std::to_wstring(g_sort);
+    if (g_view_ver != Library::Get().version || key != g_view_key) { Rebuild(games); g_view_ver = Library::Get().version; g_view_key = key; }
 
     Header(u, {x, y, 300, 40}, L"Clips", L"");
     u.Text({x + 100, y + 6, 400, 30}, std::to_wstring(g_view.size()) + (g_view.size() == 1 ? L" item · " : L" items · ") + FormatBytes(Library::Get().TotalBytes()), kBody, u.th.sub);
@@ -185,12 +225,28 @@ void Clips(Ctx& c) {
     y += 52;
     // filter bar
     // filter bar: one row when wide, two when narrow
-    std::vector<std::wstring> fnames = {L"All folders"}; for (auto& f : folders) fnames.push_back(f);
+    std::vector<std::wstring> fnames = {L"All folders"};
+    int fsel = 0;
+    for (auto& f : folders) { if (f == g_folder) fsel = (int)fnames.size(); fnames.push_back(f + (Library::Get().FolderSafe(f) ? L" (safe)" : L"")); }
+    fnames.push_back(L"New folder...");
     bool wide = w >= 1200;
     u.TextInput(Ui::Id(L"c-search"), {x, y, 250, 38}, &g_q, L"Search names, games, tags");
     u.Segmented(Ui::Id(L"c-filter"), {x + 262, y, std::min(470.f, w - 262), 38}, {L"All", L"Clips", L"Shots", L"Favorites", L"Duplicates"}, &g_filter);
     float fx = wide ? x + 744 : x, fy = wide ? y : y + 48;
-    u.Dropdown(Ui::Id(L"c-fold"), {fx, fy, 150, 38}, fnames, &g_folder);
+    if (u.Dropdown(Ui::Id(L"c-fold"), {fx, fy, 150, 38}, fnames, &fsel)) {
+        if (fsel > (int)folders.size()) NewFolder(u, {});
+        else g_folder = fsel > 0 ? folders[fsel - 1] : L"";
+        u.RequestFrame(0);
+    }
+    if (!g_folder.empty()) {
+        std::wstring name = g_folder;
+        bool safe = Library::Get().FolderSafe(name);
+        auto set = [&u, name](bool on) { if (!Library::Get().SetFolderSafe(name, on)) u.Toast(L"Couldn't change that folder", true); else u.Toast(on ? name + L" is auto-delete safe" : name + L" is no longer auto-delete safe"); };
+        if (u.IconButton(Ui::Id(L"c-safe"), {fx + 330, fy, 38, 38}, icon::Shield, safe ? L"Auto-delete safe: clips in this folder are never auto-deleted" : L"Make this folder auto-delete safe", safe)) {
+            if (safe && a.s.cleanup) u.ShowModal({L"Stop protecting " + name + L"?", L"Its clips can then be deleted by your auto-delete rules, permanently.", L"Stop", L"Cancel", true, [set] { set(false); }});
+            else set(!safe);
+        }
+    }
     u.Dropdown(Ui::Id(L"c-sort"), {fx + 160, fy, 160, 38}, {L"Newest first", L"Oldest first", L"Name", L"Biggest", L"Longest", L"Game"}, &g_sort);
     y += wide ? 52 : 100;
     // filter by game: one chip per game (with its icon), wrapping onto more rows when needed
@@ -224,7 +280,7 @@ void Clips(Ctx& c) {
         if (u.Button(Ui::Id(L"b-fav"), {bx, bar.y + 6, 120, 34}, L"Favorite", icon::Star)) for (auto& p : sel) Library::Get().SetFav(p, true);
         if (u.Button(Ui::Id(L"b-copy"), {bx + 128, bar.y + 6, 110, 34}, L"Copy", icon::Copy)) { CopyFilesToClipboard(u.Hwnd(), sel); u.Toast(L"Copied"); }
         if (u.Button(Ui::Id(L"b-exp"), {bx + 246, bar.y + 6, 120, 34}, L"Export...", icon::Export)) ExportCopy(u, sel);
-        if (u.Button(Ui::Id(L"b-move"), {bx + 374, bar.y + 6, 140, 34}, L"New folder...", icon::Folder)) { g_dlg = kNewFolder; g_dlg_paths = sel; g_dlg_text.clear(); u.top_layer = 1; }
+        if (u.Button(Ui::Id(L"b-move"), {bx + 374, bar.y + 6, 140, 34}, L"Move to...", icon::MoveTo)) MoveMenu(u, sel);
         if (u.Button(Ui::Id(L"b-del"), {bx + 522, bar.y + 6, 110, 34}, L"Delete", icon::Delete)) ConfirmDelete(u, sel);
         if (u.Button(Ui::Id(L"b-clear"), {bar.R() - 110, bar.y + 6, 100, 34}, L"Clear")) g_selset.clear();
         y += 56;
@@ -244,6 +300,7 @@ void Clips(Ctx& c) {
         u.Icon({e.x, e.y + 28, e.w, 40}, icon::Video, u.th.faint, kIconBig);
         std::wstring msg = all.empty() ? L"No clips yet. While playing, press " + a.s.Hotkey(L"save") + L" to save the last " + std::to_wstring(a.s.seconds) +
                                              L" seconds, or drop video files here to add them."
+                         : !g_folder.empty() ? L"Nothing to show in this folder. To add a clip, right-click it and pick Move to folder."
                                        : L"Nothing matches these filters.";
         u.Text({e.x + 20, e.y + 84, e.w - 40, 70}, msg, kBody, u.th.sub, kCenter, false, true);
         ClipDialogs(u, c.r);
@@ -379,6 +436,7 @@ void PreviewOpen(const std::wstring& path) {
     }
     if (!c.shot && c.duration <= 0) { SourceInfo si; if (ProbeSource(path, &si)) c.duration = si.duration; }
     if (!c.shot && c.duration <= 0) { OpenWithShell(path); return; }   // unreadable here: let Windows try
+    Library::Get().SetOpened(path);
     g_pv_info = c; g_pv_path = path;
     if (c.shot) return;
     Project p;

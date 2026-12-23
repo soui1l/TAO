@@ -74,6 +74,7 @@ void StartPlayer(double t) {
 }
 
 void Load(const std::wstring& clip) {
+    Library::Get().SetOpened(clip);
     g_key = clip; g_undo.clear(); g_redo.clear(); g_sel = 0; g_text = -1; g_zoom = 0; g_scroll = 0;
     g_ba.Reset(); g_bb.Reset();
     g_player.Close(); g_info.clear(); g_film.clear();   // nothing kept from a clip that had this name before
@@ -128,7 +129,7 @@ void Picker(Ctx& c, Rect area) {
         u.Text({t.x, t.B() + 6, t.w, 20}, cl.Name(), kSmallBold, u.th.text);
         u.Text({t.x, t.B() + 26, t.w, 18}, DateText(cl.mtime), kSmall, u.th.sub);
         if (hv && u.pressed) {
-            if (g_pick_add && !g_p.segs.empty()) { Edit(); g_p.segs.push_back({cl.path, 0, Info(cl.path).duration, 1}); Changed(); }
+            if (g_pick_add && !g_p.segs.empty()) { Library::Get().SetOpened(cl.path); Edit(); g_p.segs.push_back({cl.path, 0, Info(cl.path).duration, 1}); Changed(); }
             else Load(cl.path);
             g_picking = false;
         }

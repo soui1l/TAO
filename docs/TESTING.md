@@ -27,6 +27,9 @@ Only test copies have it: a build into `dist` leaves the self-test out. Takes ab
 - editor export: two parts, 2× speed, crossfade, text, color filter, fade → right length, frame count, one audio track
 - library: import, metadata, thumbnail, rename (keeps favorite/tags), invalid names rejected, rescan after outside delete
 
+`--selftest-library <out.txt>` runs only the folder and auto-delete checks, on files it makes in a temporary folder. It
+records nothing and takes a second, so it's fine while a game runs.
+
 The last line names the encoder and codec actually used. To test another encoder, change `encoder=` (`auto`,
 `nvidia`, `intel`, `amd`, `software`) or `codec=` (`h264`, `hevc`, `av1`) in `build\dev\tone-deaf.ini` and run it again.
 
@@ -50,6 +53,9 @@ theme (0 flowers, 1 koi, 2 eye). Each run is its own process, so the three theme
 ```powershell
 Start-Process build\dev\tone-deaf.exe -ArgumentList '--uishots', "$PWD\build\dev\shots-koi", "`"$PWD\build\dev\testclips\Synthetic 2.mp4`"", '""', '1' -Wait
 ```
+
+`storage` as the shot name clicks through "New folder..." and an auto-delete rule in the test copy's clips folder (it must
+have no folders yet) and logs `folders PASS` and `auto-delete PASS`.
 
 `titles_96`, `titles_144` and `titles_192` show headings of every length at 100, 150 and 200 % scale.
 

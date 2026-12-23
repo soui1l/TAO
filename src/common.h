@@ -189,7 +189,8 @@ struct Settings {
     // clips & screenshots
     std::wstring out_dir, shot_dir, shot_format = L"png";
     bool shot_clipboard = false;
-    int cleanup_days = 0, cleanup_gb = 0;
+    bool cleanup = false;               // auto-delete; its rules (0 = that rule is off): age, storage cap, days since last opened
+    int cleanup_days = 0, cleanup_gb = 0, cleanup_unopened = 0;
     bool cleanup_keep_fav = true;
     // general
     bool notify = true, start_with_windows = false, start_minimized = true, close_to_tray = true;

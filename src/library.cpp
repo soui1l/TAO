@@ -57,6 +57,14 @@ uint64_t HashHead(const std::wstring& p) {  // identical-file check: size + firs
     for (DWORD i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
     return h;
 }
+int64_t NowFt() { FILETIME t; GetSystemTimeAsFileTime(&t); return ((int64_t)t.dwHighDateTime << 32) | t.dwLowDateTime; }
+bool Under(const std::wstring& path, const std::wstring& root) {
+    return !root.empty() && path.size() > root.size() + 1 && path[root.size()] == L'\\' && _wcsnicmp(path.c_str(), root.c_str(), root.size()) == 0;
+}
+// "Auto-delete safe" is a hidden file in the folder itself: it stays with the folder when that is renamed or moved in
+// Explorer, and losing the settings or library.db doesn't unprotect anything. Can't tell (drive error) counts as safe.
+constexpr wchar_t kSafeMark[] = L"\\.tone-deaf-safe";
+bool SafeDir(const std::wstring& dir) { return GetFileAttributesW((dir + kSafeMark).c_str()) != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND; }
 }  // namespace
 
 bool IsMediaFile(const std::wstring& path, bool* image) {
@@ -71,7 +79,7 @@ std::wstring ClipInfo::Name() const {
     return path.substr(s, d == std::wstring::npos || d < s ? std::wstring::npos : d - s);
 }
 std::wstring ClipInfo::Folder(const std::wstring& root) const {
-    if (root.empty() || path.size() <= root.size() + 1 || _wcsnicmp(path.c_str(), root.c_str(), root.size()) != 0) return L"";
+    if (!Under(path, root)) return L"";
     std::wstring rest = path.substr(root.size() + 1);
     size_t s = rest.find(L'\\');
     return s == std::wstring::npos ? L"" : rest.substr(0, s);
@@ -117,6 +125,8 @@ void Library::Load() {
         for (size_t p = 0; p < fld[10].size();) { size_t t = fld[10].find(L';', p); if (t == std::wstring::npos) t = fld[10].size(); if (t > p) c.marks.push_back(_wtof(fld[10].substr(p, t - p).c_str())); p = t + 1; }
         c.external = fld[11] == L"1";
         c.hash = _wcstoui64(fld[12].c_str(), nullptr, 16);
+        c.opened = fld.size() > 13 ? _wcstoi64(fld[13].c_str(), nullptr, 10) : 0;
+        if (c.opened <= 0) { c.opened = NowFt(); dirty_ = true; }   // from before this was kept: the clock starts now, never "not opened for years"
         IsMediaFile(c.path, &c.shot);
         c.probed = c.duration > 0 || (c.shot && c.width > 0);
         clips_[Lower(c.path)] = c;
@@ -131,7 +141,7 @@ void Library::Reload() {
 
 void Library::Flush() {
     if (suspended) return;
-    std::string out = "# TAO library: path, favorite, tags, game, size, mtime, duration, width, height, fps, bookmarks, imported, hash\n";
+    std::string out = "# TAO library: path, favorite, tags, game, size, mtime, duration, width, height, fps, bookmarks, imported, hash, opened\n";
     {
         std::lock_guard<std::mutex> l(m_);
         if (!dirty_) return;
@@ -142,7 +152,7 @@ void Library::Flush() {
             swprintf(nums, 256, L"%llu\t%lld\t%.3f\t%d\t%d\t%.2f", (unsigned long long)c.size, (long long)c.mtime, c.duration, c.width, c.height, c.fps);
             wchar_t h[24]; swprintf(h, 24, L"%llx", (unsigned long long)c.hash);
             out += Utf8(c.path + L"\t" + (c.fav ? L"1" : L"0") + L"\t" + Clean(c.tags) + L"\t" + Clean(c.game) + L"\t" + nums + L"\t" + marks + L"\t" +
-                        (c.external ? L"1" : L"0") + L"\t" + h) + "\n";
+                        (c.external ? L"1" : L"0") + L"\t" + h + L"\t" + std::to_wstring(c.opened)) + "\n";
         }
         dirty_ = false;
     }
@@ -188,7 +198,7 @@ void Library::Rescan() {
             uint64_t size; int64_t mt;
             if (!FileStat(f, &size, &mt)) continue;
             if (it == clips_.end()) {
-                ClipInfo c; c.path = f; IsMediaFile(f, &c.shot); c.game = GameFromName(c.Name()); c.size = size; c.mtime = mt;
+                ClipInfo c; c.path = f; IsMediaFile(f, &c.shot); c.game = GameFromName(c.Name()); c.size = size; c.mtime = mt; c.opened = NowFt();
                 clips_[k] = c; todo_.push_back(f); dirty_ = true;
             } else if (it->second.size != size || it->second.mtime != mt) {   // edited/replaced outside TAO
                 it->second.size = size; it->second.mtime = mt; it->second.probed = false; todo_.push_back(f); dirty_ = true;
@@ -211,6 +221,7 @@ void Library::Add(const std::wstring& path, const std::wstring& game, const std:
     std::lock_guard<std::mutex> l(m_);
     ClipInfo c; c.path = path; IsMediaFile(path, &c.shot); c.game = game; c.marks = marks;
     FileStat(path, &c.size, &c.mtime);
+    c.opened = NowFt();
     clips_[Lower(path)] = c;
     dirty_ = true; version++;
     Queue(path);
@@ -222,7 +233,7 @@ int Library::Import(const std::vector<std::wstring>& files) {
     for (auto& f : files) {
         bool img; uint64_t size; int64_t mt;
         if (!IsMediaFile(f, &img) || !FileStat(f, &size, &mt) || clips_.count(Lower(f))) continue;
-        ClipInfo c; c.path = f; c.shot = img; c.size = size; c.mtime = mt; c.game = GameFromName(c.Name());
+        ClipInfo c; c.path = f; c.shot = img; c.size = size; c.mtime = mt; c.opened = NowFt(); c.game = GameFromName(c.Name());
         c.external = _wcsnicmp(f.c_str(), clips_root.c_str(), clips_root.size()) != 0 && _wcsnicmp(f.c_str(), shots_root.c_str(), shots_root.size()) != 0;
         clips_[Lower(f)] = c; Queue(f); n++;
     }
@@ -264,6 +275,10 @@ void Library::SetTags(const std::wstring& path, const std::wstring& tags) {
 void Library::SetMarks(const std::wstring& path, const std::vector<double>& marks) {
     std::lock_guard<std::mutex> l(m_);
     if (auto it = clips_.find(Lower(path)); it != clips_.end()) { it->second.marks = marks; dirty_ = true; version++; }
+}
+void Library::SetOpened(const std::wstring& path) {
+    std::lock_guard<std::mutex> l(m_);
+    if (auto it = clips_.find(Lower(path)); it != clips_.end()) { it->second.opened = NowFt(); dirty_ = true; }
 }
 
 std::wstring Library::ThumbPath(const std::wstring& path) {
@@ -321,15 +336,16 @@ int Library::MoveTo(const std::vector<std::wstring>& paths, const std::wstring& 
     for (auto& p : paths) {
         std::wstring name = p.substr(p.find_last_of(L'\\') + 1), np = dir + L"\\" + name;
         if (_wcsicmp(np.c_str(), p.c_str()) == 0) continue;
+        // Taken: "Roblox 3 (2)". Common, as numbers start over in the main folder once its clips are moved out.
+        size_t dot = std::min(name.find_last_of(L'.'), name.size());
+        for (int k = 2; GetFileAttributesW(np.c_str()) != INVALID_FILE_ATTRIBUTES; k++) np = dir + L"\\" + name.substr(0, dot) + L" (" + std::to_wstring(k) + L")" + name.substr(dot);
         if (!MoveFileW(p.c_str(), np.c_str())) continue;
         std::wstring old_thumb = ThumbPath(p);
         std::lock_guard<std::mutex> l(m_);
         auto it = clips_.find(Lower(p));
         if (it != clips_.end()) { ClipInfo c = it->second; c.path = np; c.external = false; clips_.erase(it); clips_[Lower(np)] = c; }
-        if (!old_thumb.empty()) {
-            wchar_t t[32]; swprintf(t, 32, L"\\%016llx.v2.jpg", (unsigned long long)Fnv(Lower(np)));
-            MoveFileExW(old_thumb.c_str(), (thumbs_ + t).c_str(), MOVEFILE_REPLACE_EXISTING);
-        }
+        wchar_t t[32]; swprintf(t, 32, L"\\%016llx.v2.jpg", (unsigned long long)Fnv(Lower(np)));
+        if (old_thumb.empty() || !MoveFileExW(old_thumb.c_str(), (thumbs_ + t).c_str(), MOVEFILE_REPLACE_EXISTING)) Queue(np);   // no picture yet: make one under the new name
         n++;
     }
     std::lock_guard<std::mutex> l(m_);
@@ -358,38 +374,72 @@ bool Library::CreateFolder(const std::wstring& name) {
     return ok;
 }
 
-uint64_t Library::TotalBytes() {
+bool Library::FolderSafe(const std::wstring& name) { return SafeDir(clips_root + L"\\" + name); }
+
+bool Library::SetFolderSafe(const std::wstring& name, bool on) {
+    std::wstring m = clips_root + L"\\" + name + kSafeMark;
+    if (on) {
+        HANDLE h = CreateFileW(m.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_HIDDEN, nullptr);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    } else DeleteFileW(m.c_str());
+    version++;
+    return FolderSafe(name) == on;
+}
+
+uint64_t Library::TotalBytes(bool own) {
     std::lock_guard<std::mutex> l(m_);
     uint64_t t = 0;
-    for (auto& [k, c] : clips_) t += c.size;
+    for (auto& [k, c] : clips_) if (!own || !c.external) t += c.size;
     return t;
 }
 
-// Auto-cleanup (Settings > Clips). Only files in TAO's own folders, never imported ones; favorites protected if set.
-// These deletes are permanent (the Recycle Bin wouldn't free the space the rule is there to free).
-int Library::Cleanup(const Settings& s) {
-    if (s.cleanup_days <= 0 && s.cleanup_gb <= 0) return 0;
-    std::vector<ClipInfo> v;
-    {
-        std::lock_guard<std::mutex> l(m_);
-        for (auto& [k, c] : clips_) if (!c.external && !(c.fav && s.cleanup_keep_fav)) v.push_back(c);
-    }
+// Auto-delete (Settings > Clips & storage). Only files in tone deaf's own folders: never imported ones, never those in a
+// safe folder, and no favorites if that's set.
+std::vector<ClipInfo> DueForDelete(std::vector<ClipInfo> v, const Settings& s, int64_t now) {
+    if (!s.cleanup) return {};
+    constexpr int64_t day = 864000000000LL;
+    std::erase_if(v, [&](auto& c) { return c.external || !(Under(c.path, s.out_dir) || Under(c.path, s.shot_dir)); });
+    uint64_t total = 0, limit = (uint64_t)s.cleanup_gb << 30;   // protected clips take up room too
+    for (auto& c : v) total += c.size;
+    std::map<std::wstring, bool> safe;
+    std::erase_if(v, [&](auto& c) {
+        if (c.fav && s.cleanup_keep_fav) return true;
+        std::wstring f = c.Folder(s.out_dir);
+        if (f.empty()) return false;
+        auto [it, first] = safe.try_emplace(Lower(f), false);
+        if (first) it->second = SafeDir(s.out_dir + L"\\" + f);
+        return it->second;
+    });
     std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.mtime < b.mtime; });
-    FILETIME now; GetSystemTimeAsFileTime(&now);
-    int64_t now100 = ((int64_t)now.dwHighDateTime << 32) | now.dwLowDateTime;
-    uint64_t total = TotalBytes(), limit = (uint64_t)s.cleanup_gb << 30;
-    std::vector<std::wstring> del;
-    for (auto& c : v) {
-        bool old = s.cleanup_days > 0 && now100 - c.mtime > (int64_t)s.cleanup_days * 864000000000LL;
-        bool over = s.cleanup_gb > 0 && total > limit;
-        if (!old && !over) continue;
-        if (DeleteFileW(c.path.c_str())) { del.push_back(c.path); total -= std::min(total, c.size); Log("cleanup: deleted %ls", c.path.c_str()); }
+    std::vector<ClipInfo> due;
+    // The time rules first: what they delete makes room, so the cap has less to do. The cap leaves the last day's clips
+    // alone: with favorites and safe folders filling it, every new clip would be gone as soon as it's saved.
+    for (int cap = 0; cap < 2; cap++)
+        for (auto& c : v) {
+            bool old = (s.cleanup_days > 0 && now - c.mtime > s.cleanup_days * day) ||
+                       (s.cleanup_unopened > 0 && now - std::max(c.opened, c.mtime) > s.cleanup_unopened * day);
+            if (cap ? old || s.cleanup_gb <= 0 || total <= limit || now - c.mtime <= day : !old) continue;
+            due.push_back(c); total -= c.size;
+        }
+    return due;
+}
+
+std::vector<ClipInfo> Library::Due(const Settings& s) { return DueForDelete(All(), s, NowFt()); }
+
+// Permanent (the Recycle Bin wouldn't free the space the rules are there to free).
+int Library::Cleanup(const Settings& s) {
+    if (suspended) return 0;   // the window process has the library: what's here may miss a star or that a clip was just opened
+    int n = 0;
+    for (auto& c : Due(s)) {
+        if (!DeleteFileW(c.path.c_str())) continue;   // open somewhere: next time
+        Log("cleanup: deleted %ls", c.path.c_str());
+        std::wstring t = ThumbPath(c.path);
+        if (!t.empty()) DeleteFileW(t.c_str());
+        std::lock_guard<std::mutex> l(m_);
+        clips_.erase(Lower(c.path)); dirty_ = true; n++;
     }
-    if (del.empty()) return 0;
-    std::lock_guard<std::mutex> l(m_);
-    for (auto& p : del) clips_.erase(Lower(p));
-    dirty_ = true; version++;
-    return (int)del.size();
+    if (n) version++;
+    return n;
 }
 
 void Library::Probe(ClipInfo& c) {
@@ -494,7 +544,7 @@ void Library::Worker() {
             std::lock_guard<std::mutex> l(m_);
             auto it = clips_.find(Lower(path));
             if (it == clips_.end()) continue;
-            c.fav = it->second.fav; c.tags = it->second.tags; c.marks = it->second.marks; c.game = it->second.game.empty() ? c.game : it->second.game;
+            c.fav = it->second.fav; c.tags = it->second.tags; c.marks = it->second.marks; c.opened = it->second.opened; c.game = it->second.game.empty() ? c.game : it->second.game;
             c.dup_of.clear();
             for (auto& [k, o] : clips_) if (k != it->first && o.hash && o.hash == c.hash && o.size == c.size) { c.dup_of = o.path; break; }
             it->second = c;

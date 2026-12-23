@@ -445,7 +445,7 @@ void SettingsPage(Ctx& pc) {
     }
 
     if (Show(4)) {
-        y = Top(L"Clips & storage", L"Where clips and screenshots go, and automatic cleanup.");
+        y = Top(L"Clips & storage", L"Where clips and screenshots go, and auto-delete.");
         y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
             Rect r = Row(u, x, ry, w, L"Clips folder", d.out_dir, 200);
             if (!dry && u.Button(Ui::Id(L"s-clipdir"), r, L"Change", icon::Folder)) {
@@ -465,19 +465,45 @@ void SettingsPage(Ctx& pc) {
             Divider(u, x, ry, w);
             r = Row(u, x, ry, w, L"Copy screenshots to the clipboard", L"Paste straight into Discord or a chat after pressing " + a.s.Hotkey(L"screenshot") + L".", 60);
             if (!dry) { bool v = d.shot_clipboard; if (u.Toggle(Ui::Id(L"s-shotclip"), r, &v)) { d.shot_clipboard = v; Commit(c); } }
+        });
+        // A change that puts more clips up for deletion asks first, says how many, and then does it.
+        auto Set = [&](std::function<void(Settings&)> set) {
+            Settings n = d; set(n);
+            auto due = Library::Get().Due(n), was = Library::Get().Due(d);
+            bool more = std::any_of(due.begin(), due.end(), [&](auto& x) { return std::none_of(was.begin(), was.end(), [&](auto& y) { return y.path == x.path; }); });
+            if (!more) { set(d); Commit(c); return; }
+            uint64_t b = 0; for (auto& cl : due) b += cl.size;
+            std::wstring what = due.size() == 1 ? L"1 clip" : std::to_wstring(due.size()) + L" clips";
+            u.ShowModal({L"Delete " + what + L" now?", L"With this change your auto-delete rules match " + what + L" (" + FormatBytes(b) + L"). They are deleted permanently, not moved to the Recycle Bin.", L"Delete", L"Cancel", true,
+                         [&u, &a, &d, set] { set(d); Settings s = a.s; set(s); a.Apply(s); u.Toast(std::to_wstring(Library::Get().Cleanup(s)) + L" file(s) deleted"); }});
+        };
+        auto Choice = [&](const wchar_t* id, Rect r, int Settings::*rule, std::vector<std::pair<int, std::wstring>> opts, const wchar_t* unit) {
+            int sel = -1;
+            for (size_t i = 0; i < opts.size(); i++) if (opts[i].first == d.*rule) sel = (int)i;
+            if (sel < 0) { sel = (int)opts.size(); opts.push_back({d.*rule, std::to_wstring(d.*rule) + unit}); }   // typed into the settings file
+            std::vector<std::wstring> names; for (auto& o : opts) names.push_back(o.second);
+            if (u.Dropdown(Ui::Id(id), r, names, &sel)) { int v = opts[sel].first; Set([rule, v](Settings& s) { s.*rule = v; }); }
+        };
+        y = Section(u, x, y, w, L"Auto-delete");
+        y = CardBlock(u, x, y, w, [&](float& ry, bool dry) {
+            Rect r = Row(u, x, ry, w, L"Auto-delete clips", L"Clears out clips and screenshots by the rules you pick, each time a clip is saved. They are deleted permanently. Imported files and clips in auto-delete safe folders are never touched.", 60);
+            if (!dry) { bool v = d.cleanup; if (u.Toggle(Ui::Id(L"s-cleanup"), r, &v)) Set([v](Settings& s) { s.cleanup = v; }); }
+            if (!d.cleanup) return;
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Delete clips older than", L"Automatic cleanup in tone deaf's folders (never imported files). Deleted permanently.", 200);
-            int days[] = {0, 7, 14, 30, 60, 90, 180, 365};
-            int di = 0; for (int i = 0; i < 8; i++) if (d.cleanup_days == days[i]) di = i;
-            if (!dry && u.Dropdown(Ui::Id(L"s-days"), r, {L"Never", L"1 week", L"2 weeks", L"1 month", L"2 months", L"3 months", L"6 months", L"1 year"}, &di)) { d.cleanup_days = days[di]; Commit(c); }
+            uint64_t used = Library::Get().TotalBytes(true), cap = (uint64_t)d.cleanup_gb << 30;
+            r = Row(u, x, ry, w, L"Storage cap", FormatBytes(used) + (cap ? L" of " + std::to_wstring(d.cleanup_gb) + L" GB used. " : L" used. ") +
+                    (cap && used > cap ? L"What's left is protected or from the last day." : L"Over the cap, the oldest clips are deleted first."), 200);
+            if (!dry) Choice(L"s-gb", r, &Settings::cleanup_gb, {{0, L"No limit"}, {10, L"10 GB"}, {25, L"25 GB"}, {50, L"50 GB"}, {75, L"75 GB"}, {100, L"100 GB"}, {150, L"150 GB"}, {175, L"175 GB"}, {200, L"200 GB"}, {250, L"250 GB"}, {500, L"500 GB"}, {1000, L"1000 GB"}}, L" GB");
+            const std::vector<std::pair<int, std::wstring>> ages = {{0, L"Never"}, {7, L"1 week"}, {14, L"2 weeks"}, {30, L"1 month"}, {60, L"2 months"}, {90, L"3 months"}, {180, L"6 months"}, {365, L"1 year"}};
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Maximum storage for clips", L"When tone deaf's clips go over this, the oldest are deleted permanently.", 200);
-            int gbs[] = {0, 10, 25, 50, 100, 250, 500};
-            int gi = 0; for (int i = 0; i < 7; i++) if (d.cleanup_gb == gbs[i]) gi = i;
-            if (!dry && u.Dropdown(Ui::Id(L"s-gb"), r, {L"No limit", L"10 GB", L"25 GB", L"50 GB", L"100 GB", L"250 GB", L"500 GB"}, &gi)) { d.cleanup_gb = gbs[gi]; Commit(c); }
+            r = Row(u, x, ry, w, L"Delete clips not opened for", L"Since you last played or edited it here. A clip you never opened counts from when it was added.", 200);
+            if (!dry) Choice(L"s-unopened", r, &Settings::cleanup_unopened, ages, L" days");
             Divider(u, x, ry, w);
-            r = Row(u, x, ry, w, L"Never auto-delete favorites", L"Starred clips are kept by both rules above.", 60);
-            if (!dry) { bool v = d.cleanup_keep_fav; if (u.Toggle(Ui::Id(L"s-keepfav"), r, &v)) { d.cleanup_keep_fav = v; Commit(c); } }
+            r = Row(u, x, ry, w, L"Delete clips older than", L"Since it was recorded, opened or not.", 200);
+            if (!dry) Choice(L"s-days", r, &Settings::cleanup_days, ages, L" days");
+            Divider(u, x, ry, w);
+            r = Row(u, x, ry, w, L"Never auto-delete favorites", L"Starred clips are kept by every rule.", 60);
+            if (!dry) { bool v = d.cleanup_keep_fav; if (u.Toggle(Ui::Id(L"s-keepfav"), r, &v)) Set([v](Settings& s) { s.cleanup_keep_fav = v; }); }
         });
     }
 

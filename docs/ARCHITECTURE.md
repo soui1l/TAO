@@ -142,7 +142,10 @@ so it also builds with MSVC.
   encode. Fragmented MP4 (survives a crash) for H.264; regular MP4 for HEVC/AV1, which Windows' fMP4 writer rejects.
   Leftover `.part` files are recovered at startup if they play.
 - **Library** (`src/library.cpp`): plain text index next to the exe, thumbnails made by a low-priority thread that waits
-  while you're gaming, Recycle Bin deletes, duplicate detection, cleanup by age/size.
+  while you're gaming, Recycle Bin deletes, duplicate detection. Folders are real sub-folders of the clips folder;
+  "auto-delete safe" is a hidden `.tone-deaf-safe` file inside one, so it goes where the folder goes. Auto-delete (off by
+  default; `DueForDelete` holds the rules) runs when a clip is saved: age, days since last opened, storage cap. It never
+  touches imported files or safe folders, and the cap leaves the last day's clips alone.
 - **Editor** (`src/editor.cpp`): hardware decode (Source Reader + D3D11), D2D compositing (filters, text, transitions),
   WASAPI preview, export on a separate GPU device to the hardware encoder.
 - **Games** (`src/games.cpp`): foreground game detection (store library folders, or full-screen 3D apps), installed-game

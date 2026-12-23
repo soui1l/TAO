@@ -52,7 +52,8 @@ std::vector<Bind> Binds(Settings& s) {
         {L"Clips", L"output_dir", 's', &s.out_dir}, {L"Clips", L"screenshot_dir", 's', &s.shot_dir},
         {L"Clips", L"screenshot_format", 's', &s.shot_format}, {L"Clips", L"screenshot_clipboard", 'b', &s.shot_clipboard},
         {L"Clips", L"cleanup_days", 'i', &s.cleanup_days, 0, 3650}, {L"Clips", L"cleanup_gb", 'i', &s.cleanup_gb, 0, 100000},
-        {L"Clips", L"cleanup_keep_favorites", 'b', &s.cleanup_keep_fav},
+        {L"Clips", L"cleanup_keep_favorites", 'b', &s.cleanup_keep_fav}, {L"Clips", L"cleanup", 'b', &s.cleanup},
+        {L"Clips", L"cleanup_unopened_days", 'i', &s.cleanup_unopened, 0, 3650},
         {L"General", L"notify", 'b', &s.notify}, {L"General", L"start_with_windows", 'b', &s.start_with_windows},
         {L"General", L"start_minimized", 'b', &s.start_minimized}, {L"General", L"close_to_tray", 'b', &s.close_to_tray},
         {L"General", L"inactive_minutes", 'i', &s.inactive_min, 0, 600}, {L"General", L"privacy_apps", 's', &s.privacy_apps},
@@ -115,6 +116,7 @@ Settings LoadSettings(const std::wstring& f) {
             if (b.t == 'b') *(bool*)b.p = v != 0; else *(int*)b.p = std::clamp(v, b.lo, b.hi);
         }
     }
+    if (Get(f, L"Clips", L"cleanup", L"").empty()) s.cleanup = s.cleanup_days > 0 || s.cleanup_gb > 0;   // up to 0.3.12 there was no switch: a rule that was set stays on
     // Older tao.ini files: [General] output_dir / hotkey, [GameCapture] games.
     if (s.out_dir.empty()) s.out_dir = Get(f, L"General", L"output_dir", L"");
     std::wstring legacy_hk = Get(f, L"General", L"hotkey", L"");
